@@ -1521,7 +1521,7 @@ def verify_edit(
             "message": f"Not applicable for genre '{detected_genre}'.",
         }
 
-    # Gate 8: Delivery hygiene guard (leaked tool syntax, U+FFFD, invisible Unicode, placeholders)
+    # Gate 8: Delivery hygiene guard (tool syntax, U+FFFD, invisible Unicode, placeholders, language drift)
     after_hygiene = check_delivery_hygiene(after)
     before_hygiene = check_delivery_hygiene(before)
     new_placeholders = [
@@ -1529,32 +1529,50 @@ def verify_edit(
         if p not in set(before_hygiene["placeholders"])
     ]
     a_uni = detect_invisible_unicode(after)
-    if after_hygiene["tool_syntax"] or a_uni["replacement_chars"] > 0:
+
+    # Language-consistency drift check (whole-doc flip -> FAIL; new foreign lines -> WARN)
+    after_detected_lang = detect_language(after, "auto")
+    lang_flipped = (
+        len(re.sub(r"\s+", "", after)) >= 20
+        and after_detected_lang != detected_lang
+        and not ({detected_lang, after_detected_lang} == {"zh-cn", "zh-tw"} and lang == "zh")
+    )
+    before_wrong_lines = set(check_expected_language(before, detected_lang))
+    after_wrong_lines = check_expected_language(after, detected_lang)
+    new_wrong_lines = [ln for ln in after_wrong_lines if ln not in before_wrong_lines]
+
+    if after_hygiene["tool_syntax"] or a_uni["replacement_chars"] > 0 or lang_flipped:
         bad_parts: list[str] = []
         if after_hygiene["tool_syntax"]:
             bad_parts.append(f"leaked tool/template syntax ({len(after_hygiene['tool_syntax'])})")
         if a_uni["replacement_chars"] > 0:
             bad_parts.append(f"broken U+FFFD replacement chars ({a_uni['replacement_chars']})")
+        if lang_flipped:
+            bad_parts.append(f"document language switched ({detected_lang} -> {after_detected_lang})")
         gates["delivery_hygiene"] = {
             "status": "FAIL",
             "tool_syntax": after_hygiene["tool_syntax"],
             "placeholders": after_hygiene["placeholders"],
             "replacement_chars": a_uni["replacement_chars"],
             "invisible_unicode": a_uni["total"],
+            "wrong_language_lines": new_wrong_lines,
             "message": "Delivery hygiene failure: " + ", ".join(bad_parts) + ".",
         }
-    elif new_placeholders or a_uni["total"] > 0:
+    elif new_placeholders or a_uni["total"] > 0 or new_wrong_lines:
         warn_parts: list[str] = []
         if new_placeholders:
             warn_parts.append(f"new unfinished placeholder(s): {', '.join(new_placeholders[:5])}")
         if a_uni["total"] > 0:
             warn_parts.append(f"{a_uni['total']} invisible Unicode artifact(s) remaining")
+        if new_wrong_lines:
+            warn_parts.append(f"{len(new_wrong_lines)} new line(s) outside expected language '{detected_lang}'")
         gates["delivery_hygiene"] = {
             "status": "WARN",
             "tool_syntax": [],
             "placeholders": after_hygiene["placeholders"],
             "replacement_chars": 0,
             "invisible_unicode": a_uni["total"],
+            "wrong_language_lines": new_wrong_lines,
             "message": "; ".join(warn_parts) + ".",
         }
     else:
@@ -1564,7 +1582,8 @@ def verify_edit(
             "placeholders": [],
             "replacement_chars": 0,
             "invisible_unicode": 0,
-            "message": "No leaked tool syntax, U+FFFD encoding errors, invisible Unicode, or new placeholders.",
+            "wrong_language_lines": [],
+            "message": "No leaked tool syntax, U+FFFD encoding errors, invisible Unicode, language drift, or new placeholders.",
         }
 
     # Overall status
@@ -1612,7 +1631,7 @@ _SCRIPT_FAMILIES = {
 }
 
 _PII_PATTERNS = {
-    "email": r"[\w.+-]+@[\w-]+\.[\w.-]*\w",
+    "email": r"\b[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
     "phone_intl": r"\+\d{1,3}[-\s]?\(?\d{1,4}\)?[-\s]?\d{3,4}[-\s]?\d{3,4}\b",
     "iban": r"\b[A-Z]{2}\d{2}[\s]?[\dA-Z]{4}[\s]?[\dA-Z]{4}[\s]?[\dA-Z]{4}(?:[\s]?[\dA-Z]{1,4}){0,5}\b",
     "kr_rrn": r"(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[-–][1-8]\d{6}(?!\d)",
@@ -1628,12 +1647,208 @@ _PII_PATTERNS = {
     "private_ip": r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b",
 }
 
+# Supported languages for deterministic expected-language line checking (`guard --lang`)
+GUARD_LANGS = ("ko", "en", "ja", "zh", "zh-cn", "zh-tw", "es", "fr", "de", "pt", "ru", "ar", "hi")
 
-def check_delivery_hygiene(text: str, check_script_mix: bool = False) -> dict[str, Any]:
-    """Scan prose outside protected spans for leaked tool syntax, placeholders, and script mix."""
+_EXPECTED_SCRIPT_RANGES = {
+    "ko": r"\uAC00-\uD7A3\u3131-\u318E",
+    "ja": r"\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF",
+    "zh": r"\u3400-\u4DBF\u4E00-\u9FFF",
+    "zh-cn": r"\u3400-\u4DBF\u4E00-\u9FFF",
+    "zh-tw": r"\u3400-\u4DBF\u4E00-\u9FFF",
+    "ru": r"\u0400-\u04FF",
+    "ar": r"\u0600-\u06FF\u0750-\u077F",
+    "hi": r"\u0900-\u097F",
+}
+_ALL_NONLATIN_RANGE = (
+    r"\uAC00-\uD7A3\u3131-\u318E\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF"
+    r"\u0400-\u04FF\u0600-\u06FF\u0750-\u077F\u0900-\u097F\u0370-\u03FF\u0590-\u05FF\u0E00-\u0E7F"
+)
+_LATIN_WORD_RX = re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF']+")
+_EN_FUNC_WORDS = frozenset(
+    "the is are was were be been has have had to of and for with this that it its will would "
+    "should can now i we you they from by not which then so let me my first next there here "
+    "what all into also just on or but if when because after before since does".split()
+)
+_LATIN_LANG_FUNCS: dict[str, frozenset[str]] = {
+    "es": frozenset("el la los las de que y en un una es esta está para con por del al se lo voy ahora este no ya hay".split()),
+    "fr": frozenset("le la les de des que et est un une pour avec du dans ce cette je vais maintenant pas il on voir".split()),
+    "de": frozenset("der die das und ist ich nicht mit den dem zu ein eine für auf jetzt werde wird des sich noch".split()),
+    "pt": frozenset("o a os as de que e em um uma é para com do da no na não vou agora este esta isso vamos ver há".split()),
+}
+_EN_COLLIDING_LATIN = frozenset({"a", "as", "do", "no", "i", "o", "e", "in", "me", "so", "on", "die", "la", "le", "da", "den", "des", "pas", "con", "ya"})
+_SIMP_EXCLUSIVE = frozenset(SIMP_DISCRIMINATORS - TRAD_DISCRIMINATORS)
+_TRAD_EXCLUSIVE = frozenset(TRAD_DISCRIMINATORS - SIMP_DISCRIMINATORS)
+_CLI_LINE_RX = re.compile(
+    r"^\s*(?:[-*]\s+|\$\s+)?(?:git|npm|npx|pnpm|yarn|pip|pip3|python|python3|pytest|make|"
+    r"docker|kubectl|cd|ls|cat|grep|sed|awk|uv|ruff|mypy|node|go|cargo|curl|wget)\b"
+)
+_COLON_QUOTE_LEAD_RX = re.compile(r"[:：]\s*$")
+
+
+def _strip_line_for_lang_judge(line: str) -> str:
+    """Strip quotes, inline code, URLs, paths, identifiers, and Korean Hanja glosses from one line."""
+    s = re.sub(r"`[^`\n]*`", " ", line)
+    s = re.sub(r'"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|«[^»\n]*»', " ", s)
+    s = re.sub(r"‘([^’\n]*)’", lambda m: m.group(1) if re.fullmatch(r"[\uAC00-\uD7A3 ]+", m.group(1)) else " ", s)
+    # Remove Korean parenthetical Hanja glosses only when Hanja count matches Hangul syllable count
+    s = re.sub(
+        r"([\uAC00-\uD7A3]+)\s*[(\uff08]\s*([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+)\s*[)\uff09]",
+        lambda m: m.group(1) if len(m.group(2)) == len(m.group(1)) else m.group(0),
+        s,
+    )
+    s = re.sub(r"\]\([^)\n]*\)", "]", s)
+    s = re.sub(r"(?:https?|file)://\S+", " ", s)
+    s = re.sub(r"\S*[/\\]\S*", " ", s)
+    s = re.sub(r"\b[\w.-]+\.(?:py|md|json|csv|txt|toml|ya?ml|sh|js|ts|html|css|log|docx|xlsx|pdf)\b", " ", s)
+    s = re.sub(r"\b[A-Za-z_]\w*\([^)\u3400-\u9FFF\u3040-\u30FF]*\)", " ", s)
+    s = re.sub(r"\b[A-Za-z]+_[A-Za-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b|\b[A-Z]{2,}\w*\b|@\S+|#\d+", " ", s)
+    return s
+
+
+def _segment_is_wrong_lang(seg: str, expected_lang: str) -> bool:
+    """Return True if a cleaned prose segment is clearly written in a different language."""
+    norm = unicodedata.normalize("NFC", seg)
+    words = [w.strip("'") for w in _LATIN_WORD_RX.findall(norm) if w.strip("'")]
+    low_words = [w.lower() for w in words]
+
+    def _cnt(rng: str) -> int:
+        return len(re.findall(f"[{rng}]", norm))
+
+    en_hits = sum(w in _EN_FUNC_WORDS for w in low_words)
+    en_ing = sum(bool(re.match(r"^[a-z]{2,}ing$", w)) for w in low_words)
+
+    if expected_lang in _EXPECTED_SCRIPT_RANGES:
+        target_rng = _EXPECTED_SCRIPT_RANGES[expected_lang]
+        tc = _cnt(target_rng)
+        if expected_lang == "ja":
+            # Chinese sentence inside Japanese: no Kana and >=2 Simplified-only Hanzi
+            if not re.search(r"[\u3040-\u30FF]", norm) and sum(c in _SIMP_EXCLUSIVE for c in norm) >= 2:
+                return True
+            other_rng = _ALL_NONLATIN_RANGE.replace(r"\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF", "")
+        elif expected_lang in ("zh", "zh-cn", "zh-tw"):
+            # Japanese Kana inside Chinese
+            if re.search(r"[\u3040-\u30FF]{2,}", norm):
+                return True
+            if expected_lang == "zh-tw":
+                simp_n = sum(c in _SIMP_EXCLUSIVE for c in norm)
+                trad_n = sum(c in _TRAD_EXCLUSIVE for c in norm)
+                if simp_n >= 2 and trad_n == 0:
+                    return True
+            elif expected_lang == "zh-cn":
+                simp_n = sum(c in _SIMP_EXCLUSIVE for c in norm)
+                trad_n = sum(c in _TRAD_EXCLUSIVE for c in norm)
+                if trad_n >= 2 and simp_n == 0:
+                    return True
+            other_rng = _ALL_NONLATIN_RANGE.replace(r"\u3400-\u4DBF\u4E00-\u9FFF", "")
+        else:
+            other_rng = _ALL_NONLATIN_RANGE.replace(target_rng, "")
+
+        other_cnt = _cnt(other_rng)
+        if other_cnt >= 4 and other_cnt >= tc:
+            return True
+
+        long_w = [w for w in words if len(w) > 1]
+        if tc == 0:
+            if len(long_w) < 3 or sum(len(w) for w in long_w) < 6 or all(w[0].isupper() for w in long_w):
+                return False
+            return len(long_w) >= 5 or (en_hits + en_ing) >= 1
+        letters = tc + sum(len(w) for w in long_w)
+        return len(long_w) >= 6 and (tc / max(letters, 1)) < 0.20 and en_hits >= 2
+
+    # Latin-script targets (en, es, fr, de, pt)
+    if expected_lang == "en":
+        if _cnt(r"\uAC00-\uD7A3\u3040-\u30FF") >= 2:
+            return True
+        if _cnt(r"\u3400-\u4DBF\u4E00-\u9FFF") >= 2 and len(words) < 3:
+            return True
+    nonlat = _cnt(_ALL_NONLATIN_RANGE)
+    if nonlat >= 4 and nonlat >= len(words):
+        return True
+
+    if expected_lang in _LATIN_LANG_FUNCS:
+        t_set = _LATIN_LANG_FUNCS[expected_lang]
+        t_hits = sum(w in t_set and w not in _EN_COLLIDING_LATIN for w in low_words)
+        if len(words) >= 3 and t_hits == 0 and (en_hits + en_ing) >= 2:
+            return True
+        if len(words) >= 5 and en_hits >= 2 and en_hits > t_hits:
+            return True
+        return False
+
+    # expected_lang == "en": check if another Latin language clearly dominates
+    if len(words) >= 5:
+        filtered = [w for w in low_words if w not in _EN_COLLIDING_LATIN]
+        for other_set in _LATIN_LANG_FUNCS.values():
+            other_hits = sum(w in other_set for w in filtered)
+            if other_hits >= 2 and other_hits > en_hits:
+                return True
+    return False
+
+
+def check_expected_language(text: str, expected_lang: str) -> list[str]:
+    """Return offending lines (up to 100 chars each) written outside `expected_lang`."""
+    if expected_lang not in GUARD_LANGS:
+        return []
+    # Strip YAML frontmatter and fenced code blocks while preserving line structure
+    body = re.sub(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", "", text, flags=re.DOTALL)
+    body = re.sub(r"(?m)^[ \t]*(?:```|~~~)[^\n]*\r?\n.*?\r?\n[ \t]*(?:```|~~~)[ \t]*(?:\r?\n|\Z)", "\n", body, flags=re.DOTALL)
+
+    offending: list[str] = []
+    prev = ""
+    in_quoted_block = False
+    target_rng = _EXPECTED_SCRIPT_RANGES.get(expected_lang)
+
+    for raw in body.splitlines():
+        st = raw.strip()
+        if not st:
+            in_quoted_block = False
+            prev = ""
+            continue
+        if target_rng:
+            has_target = bool(re.search(f"[{target_rng}]", st))
+        elif expected_lang in _LATIN_LANG_FUNCS:
+            t_set = _LATIN_LANG_FUNCS[expected_lang]
+            has_target = any(
+                w.lower() in t_set and w.lower() not in _EN_COLLIDING_LATIN
+                for w in _LATIN_WORD_RX.findall(unicodedata.normalize("NFC", st))
+            )
+        else:
+            has_target = bool(re.search(r"[A-Za-z]", st))
+
+        if _COLON_QUOTE_LEAD_RX.search(prev):
+            in_quoted_block = True
+        prev = st
+
+        if (st.startswith(">") or in_quoted_block) and not has_target:
+            continue
+        in_quoted_block = False
+
+        if _CLI_LINE_RX.search(st) and not has_target:
+            cli_en = sum(w.lower() in _EN_FUNC_WORDS for w in _LATIN_WORD_RX.findall(st))
+            if cli_en < 2:
+                continue
+
+        line_body = st[1:].lstrip() if st.startswith(">") else st
+        cleaned = _strip_line_for_lang_judge(line_body)
+        if cleaned.lstrip().startswith("|"):
+            segs = [c.strip() for c in cleaned.split("|") if c.strip() and not re.fullmatch(r"[:\-\s]+", c)]
+        else:
+            segs = [x.strip() for x in re.split(r"(?<=[.!?。！？])\s+|(?<=[。！？])", cleaned) if x.strip()] or [cleaned]
+
+        if any(_segment_is_wrong_lang(seg, expected_lang) for seg in segs):
+            offending.append(st[:100])
+    return offending
+
+
+def check_delivery_hygiene(
+    text: str,
+    check_script_mix: bool = False,
+    expected_lang: str | None = None,
+) -> dict[str, Any]:
+    """Scan prose outside protected spans for leaked tool syntax, placeholders, script mix, and wrong language."""
     masked, _ = mask_protected_spans(text, mask_quotes=True)
-    # Strip Markdown link targets [label](url) so URLs inside parens don't confuse prose script ratio
-    masked = re.sub(r"\[[^\]]*\]\([^)]*\)", " ", masked)
+    # Strip Markdown link URL targets while preserving visible link labels
+    masked = re.sub(r"\]\([^)\n]*\)", "]", masked)
 
     tool_syntax = [
         m.group(0)[:60]
@@ -1673,10 +1888,13 @@ def check_delivery_hygiene(text: str, check_script_mix: bool = False) -> dict[st
                     if len(script_mix) >= 10:
                         break
 
+    wrong_language = check_expected_language(text, expected_lang) if expected_lang else []
+
     return {
         "tool_syntax": tool_syntax,
         "placeholders": placeholders,
         "script_mix": script_mix,
+        "wrong_language": wrong_language,
     }
 
 
@@ -1728,8 +1946,13 @@ def inspect_document_metadata(path: Path, sensitive_terms: tuple[str, ...] = ())
                 if tracked:
                     review.append(f"tracked changes: {tracked}")
                 wb_xml = _read_part("xl/workbook.xml")
-                for m in re.finditer(r'<sheet\b[^>]*name="([^"]*)"[^>]*state="(hidden|veryHidden)"', wb_xml):
-                    review.append(f"hidden sheet: {m.group(1)} ({m.group(2)})")
+                for tag_m in re.finditer(r"<sheet\b[^>]*>", wb_xml):
+                    tag_txt = tag_m.group(0)
+                    st_m = re.search(r"""\bstate\s*=\s*["'](hidden|veryHidden)["']""", tag_txt)
+                    if st_m:
+                        nm_m = re.search(r"""\bname\s*=\s*["']([^"']*)["']""", tag_txt)
+                        sheet_name = nm_m.group(1) if nm_m else "(unnamed)"
+                        review.append(f"hidden sheet: {sheet_name} ({st_m.group(1)})")
                 for part in parts:
                     if part.endswith((".xml", ".rels", ".vml")):
                         plain = re.sub(r"<[^>]+>", " ", _read_part(part))
@@ -1761,9 +1984,11 @@ def run_guard(
     sensitive_terms: tuple[str, ...] = (),
     excludes: tuple[str, ...] = (),
     check_script_mix: bool = False,
+    expected_lang: str | None = None,
     fail_on_pii: bool = True,
+    stdin_text: str | None = None,
 ) -> dict[str, Any]:
-    """Run pre-delivery hygiene, PII, encoding, and OOXML/PDF metadata checks across files/dirs."""
+    """Run pre-delivery hygiene, language, PII, encoding, and OOXML/PDF metadata checks."""
     text_issues: list[dict[str, Any]] = []
     pii_findings: list[dict[str, Any]] = []
     meta_findings: list[dict[str, Any]] = []
@@ -1771,35 +1996,51 @@ def run_guard(
     scanned_meta_files = 0
     missing_paths: list[str] = []
 
+    def _inspect_text(label: str, txt: str) -> None:
+        nonlocal scanned_text_files
+        scanned_text_files += 1
+        hyg = check_delivery_hygiene(txt, check_script_mix=check_script_mix, expected_lang=expected_lang)
+        uni = detect_invisible_unicode(txt)
+        if (
+            hyg["tool_syntax"]
+            or hyg["placeholders"]
+            or hyg["script_mix"]
+            or hyg["wrong_language"]
+            or uni["replacement_chars"]
+            or uni["total"]
+        ):
+            text_issues.append({
+                "file": label,
+                "tool_syntax": hyg["tool_syntax"],
+                "placeholders": hyg["placeholders"],
+                "script_mix": hyg["script_mix"],
+                "wrong_language": hyg["wrong_language"],
+                "replacement_chars": uni["replacement_chars"],
+                "invisible_unicode": uni["counts"],
+            })
+        pii_hits = find_pii_patterns(txt, sensitive_terms)
+        if pii_hits:
+            pii_findings.append({"file": label, "hits": pii_hits})
+
+    if stdin_text is not None:
+        _inspect_text("<stdin>", stdin_text)
+
     for target in targets:
         if not target.exists():
             missing_paths.append(str(target))
             continue
-        items = [target] if target.is_file() else sorted(f for f in target.rglob("*") if f.is_file())
+        is_dir = target.is_dir()
+        items = sorted(f for f in target.rglob("*") if f.is_file()) if is_dir else [target]
         for f in items:
-            if _GUARD_SKIP_DIRS & set(f.parts):
+            rel_parts = set(f.relative_to(target).parts) if is_dir else {f.name}
+            if _GUARD_SKIP_DIRS & rel_parts:
                 continue
             posix = f.resolve().as_posix()
             if excludes and any(fnmatch.fnmatch(posix, g) or fnmatch.fnmatch(f.name, g) for g in excludes):
                 continue
             ext = f.suffix.lower()
-            if (ext in _GUARD_TEXT_EXT) or (target.is_file() and ext not in _GUARD_META_EXT):
-                scanned_text_files += 1
-                txt = _decode_unicode_bytes(f.read_bytes())
-                hyg = check_delivery_hygiene(txt, check_script_mix=check_script_mix)
-                uni = detect_invisible_unicode(txt)
-                if hyg["tool_syntax"] or hyg["placeholders"] or hyg["script_mix"] or uni["replacement_chars"] or uni["total"]:
-                    text_issues.append({
-                        "file": str(f),
-                        "tool_syntax": hyg["tool_syntax"],
-                        "placeholders": hyg["placeholders"],
-                        "script_mix": hyg["script_mix"],
-                        "replacement_chars": uni["replacement_chars"],
-                        "invisible_unicode": uni["counts"],
-                    })
-                pii_hits = find_pii_patterns(txt, sensitive_terms)
-                if pii_hits:
-                    pii_findings.append({"file": str(f), "hits": pii_hits})
+            if (ext in _GUARD_TEXT_EXT) or (not is_dir and ext not in _GUARD_META_EXT):
+                _inspect_text(str(f), _decode_unicode_bytes(f.read_bytes()))
             elif ext in _GUARD_META_EXT:
                 scanned_meta_files += 1
                 rev, fl = inspect_document_metadata(f, sensitive_terms)
@@ -1815,6 +2056,7 @@ def run_guard(
     overall = "FAIL" if has_fail else ("REVIEW" if (pii_findings or any(m["review"] for m in meta_findings)) else "PASS")
     return {
         "overall": overall,
+        "expected_lang": expected_lang,
         "scanned_text_files": scanned_text_files,
         "scanned_meta_files": scanned_meta_files,
         "missing_paths": missing_paths,
@@ -2095,9 +2337,10 @@ def build_parser() -> argparse.ArgumentParser:
     # guard
     p_guard = sub.add_parser(
         "guard",
-        help="Pre-delivery audit for leaked tool syntax, placeholders, PII, Unicode corruption, and OOXML/PDF metadata.",
+        help="Pre-delivery audit for leaked tool syntax, placeholders, wrong language, PII, Unicode corruption, and OOXML/PDF metadata.",
     )
-    p_guard.add_argument("paths", nargs="+", help="File(s) or directory path(s) to inspect.")
+    p_guard.add_argument("paths", nargs="+", help="File(s), directory path(s), or '-' for stdin.")
+    p_guard.add_argument("--lang", dest="expected_lang", default=None, help=f"Flag lines written outside expected language ({', '.join(GUARD_LANGS)}).")
     p_guard.add_argument("--sensitive", action="append", default=[], help="Extra sensitive term/name to flag (repeatable).")
     p_guard.add_argument("--exclude", action="append", default=[], help="Glob pattern to skip (repeatable).")
     p_guard.add_argument("--script-mix", action="store_true", help="Flag stray unexpected script characters outside quotes/code.")
@@ -2163,12 +2406,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "guard":
+        if args.expected_lang is not None and args.expected_lang not in GUARD_LANGS:
+            print(f"ERROR: unknown --lang {args.expected_lang!r}; supported: {' '.join(GUARD_LANGS)}", file=sys.stderr)
+            return 2
+        stdin_text = _read_input("-") if "-" in args.paths else None
+        file_targets = [Path(p) for p in args.paths if p != "-"]
         res = run_guard(
-            targets=[Path(p) for p in args.paths],
+            targets=file_targets,
             sensitive_terms=tuple(args.sensitive),
             excludes=tuple(args.exclude),
             check_script_mix=args.script_mix,
+            expected_lang=args.expected_lang,
             fail_on_pii=not args.warn_pii,
+            stdin_text=stdin_text,
         )
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))

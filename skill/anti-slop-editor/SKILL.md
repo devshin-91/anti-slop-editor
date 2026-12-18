@@ -118,8 +118,8 @@ Identify the requested operation before reading references:
      - Negation parity shift or epistemic hedge lost (`가능` → `확실`, `may` → `must`) → **verify logic or revert paragraph**.
      - Newly injected AI lexical tell (absent from original) → **revert that span or replace cleanly**.
      - Academic register drift (slang/colloquialism in `academic`) → **restore formal scholarly register**.
-     - Delivery hygiene failure (leaked `<invoke>`/template syntax, `U+FFFD`, unfinished `TODO`/`INSERT_*` placeholders) → **remove/resolve immediately**.
-5. **Pre-Delivery Safety Audit (`guard`):** When handing off files, external posts, or `.docx`/`.xlsx`/`.pptx`/`.pdf` deliverables, run `slop_engine.py guard <path>` (add `--script-mix` for single-language drafts, `--sensitive "<name>"` for custom confidential strings) and clear every `FAIL` / review every metadata `REVIEW` hit.
+     - Delivery hygiene failure (leaked `<invoke>`/template syntax, `U+FFFD`, whole-document language switch, unfinished `TODO`/`INSERT_*` placeholders, or newly leaked wrong-language lines) → **remove/resolve immediately**.
+5. **Pre-Delivery Safety Audit (`guard`):** When handing off files, chat replies (`-` stdin), external posts, or `.docx`/`.xlsx`/`.pptx`/`.pdf` deliverables, run `slop_engine.py guard <path-or-dash>` (add `--lang <ko|en|ja|zh|zh-cn|zh-tw|...>` to catch wrong-language lines/replies, `--script-mix` for stray script leaks, `--sensitive "<name>"` for custom confidential strings) and clear every `FAIL` / review every metadata `REVIEW` hit.
 6. **Final Surviving-Tell Check (Read-Aloud Pass):** Re-read specifically for the 5 tells that most frequently survive a first rewrite: (1) hidden `Not X, but Y` contrasts, (2) dramatic one-line closers, (3) forced triads, (4) decorative bold+colon lists, (5) sentences where a human reading aloud would stumble ("입이 걸리는 문장").
 7. **Deliver Clean Output:**
    - Default (`refactor` / `write` / `recreate`): Return the cleaned prose plus a concise change & verification summary (metrics before → after, gate pass status).
@@ -143,8 +143,8 @@ python ~/.gemini/config/skills/anti-slop-editor/scripts/slop_engine.py verify --
 # 4. Generate Markdown before/after diff & metrics report
 python ~/.gemini/config/skills/anti-slop-editor/scripts/slop_engine.py diff-report --before draft.md --after edited.md --genre blog
 
-# 5. Pre-delivery safety & metadata guard (PII, leaked tool syntax, script mix, OOXML/PDF metadata)
-python ~/.gemini/config/skills/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ --script-mix
+# 5. Pre-delivery safety, expected-language & metadata guard (files, dirs, or '-' stdin)
+python ~/.gemini/config/skills/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ --lang ko --script-mix
 
 # 6. Optional lifecycle hooks (preview first; install only after explicit user approval)
 python ~/.gemini/config/skills/anti-slop-editor/scripts/install_hooks.py --target .agents/hooks.json --dry-run

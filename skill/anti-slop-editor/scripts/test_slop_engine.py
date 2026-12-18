@@ -618,6 +618,151 @@ class TestLifecycleHooksAndConsentInstaller(unittest.TestCase):
             self.assertIn("other-hook", after_un)
             self.assertNotIn("anti-slop-guard", after_un)
 
+    def test_hooks_git_log_not_blocked_and_expected_lang_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            art = p / "artifacts"
+            doc = p / "report.md"
+            doc.write_text("Contact alice@example.org\nNow let me check the remaining tests before moving on.\n", encoding="utf-8")
+            base = {
+                "conversationId": "conv-hook-test-3",
+                "workspacePaths": [str(p)],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(p),
+            }
+            self._run_hook(
+                "PostToolUse",
+                {**base, "toolCall": {"id": "1", "name": "write_file", "args": {"Path": str(doc)}}},
+            )
+            # Read-only git log with 'commit' in grep arg MUST NOT trigger PreToolUse deny
+            out_log = self._run_hook(
+                "PreToolUse",
+                {**base, "toolCall": {"id": "2", "name": "run_command", "args": {"CommandLine": 'git log --grep="commit" -n 5'}}},
+            )
+            self.assertEqual(out_log["decision"], "allow")
+
+            # Stop hook with ANTI_SLOP_EXPECTED_LANG=ko catches English prose line
+            env_ko = os.environ.copy()
+            env_ko["ANTI_SLOP_EXPECTED_LANG"] = "ko"
+            out_stop = self._run_hook(
+                "Stop",
+                {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0},
+                env=env_ko,
+            )
+            self.assertEqual(out_stop["decision"], "continue")
+            self.assertIn("wrong language", out_stop["reason"])
+
+            # Fixing to Korean allows Stop
+            doc.write_text("설정 파일을 확인하고 테스트를 다시 실행했습니다.\n", encoding="utf-8")
+            out_ok = self._run_hook(
+                "Stop",
+                {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0},
+                env=env_ko,
+            )
+            self.assertEqual(out_ok["decision"], "allow")
+
+
+class TestExpectedLanguageAndBugfixRegressions(unittest.TestCase):
+    def test_expected_language_checker_and_cjk_locale_drift(self) -> None:
+        en_line = "Now let me check the remaining tests before moving on."
+        samples = {
+            "ko": "설정 파일을 읽고 테스트를 다시 실행하겠습니다.",
+            "en": en_line,
+            "ja": "設定ファイルを読んで、テストをもう一度実行します。",
+            "zh-cn": "我先读取配置文件，然后重新运行这些测试。",
+            "zh-tw": "我先讀取設定檔，然後重新執行這些測試並確認結果。",
+            "es": "Voy a leer el archivo de configuración y luego ejecuto las pruebas de nuevo.",
+            "fr": "Je vais lire le fichier de configuration et relancer les tests dans ce dossier.",
+            "de": "Ich lese jetzt die Konfigurationsdatei und führe die Tests noch einmal aus.",
+        }
+        # Own language passes
+        for code, txt in samples.items():
+            self.assertEqual(se.check_expected_language(txt, code), [], code)
+        # English sentence inside non-English is caught
+        for code, txt in samples.items():
+            if code != "en":
+                self.assertTrue(se.check_expected_language(txt + "\n\n" + en_line, code), code)
+        # Non-English inside English is caught
+        for code in ("ko", "ja", "zh-cn", "es", "fr", "de"):
+            self.assertTrue(se.check_expected_language(en_line + "\n\n" + samples[code], "en"), code)
+
+        # CJK cross-drift checks
+        self.assertTrue(se.check_expected_language("这个问题已经发现并请从配置检查。", "ja"))
+        self.assertTrue(se.check_expected_language("設定ファイルを読んで実行します。", "zh-cn"))
+        self.assertTrue(se.check_expected_language("这个问题需要从头开始重新设计。", "zh-tw"))
+        self.assertTrue(se.check_expected_language("這個問題需要從頭開始重新設計與驗證。", "zh-cn"))
+
+        # Technical prose exemptions (code, quotes, Hanja gloss, colon quote block, CLI, table values)
+        safe_ko = (
+            "오류 원인은 `KeyError: missing key in the table`입니다.\n"
+            "명석화(明晰化) 원칙을 따르며 인용문은 \"Share the fallback chain across locales\"로 유지합니다.\n"
+            "원문:\n"
+            "This quoted error output line should be ignored after a colon.\n\n"
+            "pytest -q tests/test_all.py\n"
+            "| 항목 | 값 |\n"
+            "|---|---|\n"
+            "| 담당 | notify-bot release team |\n"
+        )
+        self.assertEqual(se.check_expected_language(safe_ko, "ko"), [])
+
+    def test_guard_cli_lang_stdin_and_bugfix_regressions(self) -> None:
+        script = str(SCRIPT_DIR / "slop_engine.py")
+        en_reply = "Now let me check the remaining tests before moving on.\n"
+        ko_reply = "설정 파일을 확인하고 테스트를 다시 실행했습니다.\n"
+
+        # 1. guard --lang via stdin
+        r_bad = subprocess.run(
+            [sys.executable, script, "guard", "--lang", "ko", "-", "--json"],
+            input=en_reply, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(r_bad.returncode, 1)
+        bad_data = json.loads(r_bad.stdout)
+        self.assertTrue(bad_data["text_issues"][0]["wrong_language"])
+
+        r_ok = subprocess.run(
+            [sys.executable, script, "guard", "--lang", "ko", "-", "--json"],
+            input=ko_reply, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(r_ok.returncode, 0)
+
+        r_unk = subprocess.run(
+            [sys.executable, script, "guard", "--lang", "xx", "-"],
+            input=en_reply, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(r_unk.returncode, 2)
+
+        # 2. Email PII regex must NOT false-flag npm/package versions like react@19.0.0
+        self.assertEqual(se.find_pii_patterns("Upgraded react@19.0.0 and eslint@9.15.0."), {})
+        self.assertIn("email", se.find_pii_patterns("Contact alice@example.org for details."))
+
+        # 3. Link label hygiene must still catch leaked tool syntax inside [label](url)
+        hyg = se.check_delivery_hygiene("See [<invoke>broken](https://example.com/path) now.")
+        self.assertTrue(hyg["tool_syntax"])
+
+        # 4. Excel hidden sheet detected even when `state` attribute precedes `name`
+        with tempfile.TemporaryDirectory() as tmp:
+            xlsx = Path(tmp) / "book.xlsx"
+            with zipfile.ZipFile(xlsx, "w") as zf:
+                zf.writestr(
+                    "xl/workbook.xml",
+                    '<workbook><sheets><sheet state="veryHidden" name="Salaries" sheetId="2"/></sheets></workbook>',
+                )
+            rev, fl = se.inspect_document_metadata(xlsx)
+            self.assertEqual(fl, [])
+            self.assertTrue(any("Salaries (veryHidden)" in r for r in rev), rev)
+
+    def test_verify_catches_language_flip_and_foreign_line_drift(self) -> None:
+        ko_before = "우리 팀은 2026년 5월에 캐시 정책을 개선해 지연을 120ms로 줄였다."
+        en_after = "Our team improved the cache policy in May 2026 and reduced latency to 120ms."
+        res_flip = se.verify_edit(ko_before, en_after, genre="tech", mode="recreate")
+        self.assertEqual(res_flip["overall"], "FAIL")
+        self.assertEqual(res_flip["gates"]["delivery_hygiene"]["status"], "FAIL")
+
+        ko_with_en = ko_before + "\nNow let me check the remaining tests before moving on."
+        res_drift = se.verify_edit(ko_before, ko_with_en, genre="tech", mode="recreate")
+        self.assertEqual(res_drift["gates"]["delivery_hygiene"]["status"], "WARN")
+        self.assertTrue(res_drift["gates"]["delivery_hygiene"]["wrong_language_lines"])
+
 
 if __name__ == "__main__":
     unittest.main()

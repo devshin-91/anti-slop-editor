@@ -15,7 +15,7 @@ acknowledged below.
 - **Provider:** Python Software Foundation (PSF)
 - **License:** Python Software Foundation License Version 2 (PSF-2.0)
 - **URL:** https://docs.python.org/3/license.html
-- **Usage:** Deterministic 4-language scanner, Unicode artifact scrubber, 8-gate verifier, Markdown diff reporter, pre-delivery PII/OOXML/PDF metadata guard (`skill/anti-slop-editor/scripts/slop_engine.py`), opt-in lifecycle hook runner (`skill/anti-slop-editor/hooks/hook_runner.py`), user-consent hook installer (`skill/anti-slop-editor/scripts/install_hooks.py`), and 26-test suite (`test_slop_engine.py`). Not redistributed in this repository.
+- **Usage:** Deterministic 4-language scanner, Unicode artifact scrubber, 8-gate verifier, Markdown diff reporter, pre-delivery PII/OOXML/PDF metadata guard (`skill/anti-slop-editor/scripts/slop_engine.py`), opt-in lifecycle hook runner (`skill/anti-slop-editor/hooks/hook_runner.py`), user-consent hook installer (`skill/anti-slop-editor/scripts/install_hooks.py`), and 30-test suite (`test_slop_engine.py`). Not redistributed in this repository.
 
 ---
 
@@ -60,6 +60,7 @@ documentation informed our independent 4-language taxonomy and verification gate
 | [`xiaofenggan01/aigc-reduce`](https://github.com/xiaofenggan01/aigc-reduce) / [`AIScientists-Dev/academic-humanizer`](https://github.com/AIScientists-Dev/academic-humanizer) | ZH/EN | Scholarly register floor (blocking colloquialization in academic papers) and evidence-tied claim calibration |
 | [`op7418/Humanizer-zh`](https://github.com/op7418/Humanizer-zh) / [`Raymondhou0917/speak-human-tw`](https://github.com/Raymondhou0917/speak-human-tw) | ZH-CN/TW | Chinese anti-slop baseline and Taiwan terminology / full-width punctuation normalization |
 | [`sam-paech/antislop-sampler`](https://github.com/sam-paech/antislop-sampler) / [`seyedehsanhadi/sloptrim`](https://github.com/seyedehsanhadi/sloptrim) / [`devswha/patina`](https://github.com/devswha/patina) | EN/Multi | Decoding-level backtracking context, zero-dep local linting, and meaning-preservation gating concepts |
+| [`hobby-programmer-5000/anti-slop`](https://github.com/hobby-programmer-5000/anti-slop) | Multi | Clean-room design insights for pre-delivery PII/OOXML metadata auditing and expected-language (`--lang`) line checking (zero code vendored) |
 
 ---
 

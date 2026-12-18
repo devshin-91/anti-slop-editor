@@ -50,7 +50,10 @@ DEFAULT_TEST_EXCLUDES = (
     "*/test/*",
     "*/evals/*",
 )
-GIT_SHIP_RE = re.compile(r"\bgit\b[^\n;|&]*(?:\bcommit\b|\bpush\b)", re.IGNORECASE)
+GIT_SHIP_RE = re.compile(
+    r'\bgit(?:\s+(?:-[Cc]\s+(?:"[^"]+"|\'[^\']+\'|\S+)|--git-dir=\S+|--work-tree=\S+|--no-pager))*\s+(?:commit|push)\b',
+    re.IGNORECASE,
+)
 
 
 def _state_dir(payload: dict[str, Any]) -> Path:
@@ -282,6 +285,10 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     base_dir = _resolve_base_dir(payload)
     ignore_patterns = _load_ignore_patterns(base_dir, payload)
 
+    expected_lang = os.environ.get("ANTI_SLOP_EXPECTED_LANG", "").strip() or None
+    if expected_lang and expected_lang not in se.GUARD_LANGS:
+        expected_lang = None
+
     problems: list[str] = []
     remaining_dirty: list[str] = []
     for s in dirty_strs:
@@ -291,7 +298,7 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         if _is_ignored(p, ignore_patterns):
             continue
         txt = se._decode_unicode_bytes(p.read_bytes())
-        hyg = se.check_delivery_hygiene(txt, check_script_mix=False)
+        hyg = se.check_delivery_hygiene(txt, check_script_mix=False, expected_lang=expected_lang)
         uni = se.detect_invisible_unicode(txt)
 
         # Hard defects ONLY on Stop (never block on subjective style heuristics or draft TODOs)
@@ -303,6 +310,8 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         if uni["total"] > 0:
             codes = ", ".join(sorted(uni["counts"].keys())[:5])
             hard_kinds.append(f"invisible Unicode ({codes})")
+        if expected_lang and hyg["wrong_language"]:
+            hard_kinds.append(f"wrong language (expected {expected_lang}, {len(hyg['wrong_language'])} line(s))")
 
         if hard_kinds:
             problems.append(f"{p.name}: {', '.join(hard_kinds)}")

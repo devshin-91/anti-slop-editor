@@ -2,7 +2,7 @@
 
 **Research-grounded Antigravity Agent Skill and zero-dependency Python verification engine that removes AI slop (AI투, 번역투, AI臭さ, AI味, structural/RLHF tells, and invisible Unicode artifacts) across Korean, English, Japanese, and Chinese (Simplified & Traditional) without breaking facts, numbers, citations, register, or personal voice.**
 
-Built from primary-source verification across **31+ open-source repositories**, **31 API-verified academic papers**, **Wikipedia `WP:AISIGNS`**, and 4-language editorial fieldwork, then validated with **26/26 automated unit & CLI tests** (including universal UTF-8/UTF-16/UTF-32 stdin & file decoding under Windows CP949 locales, Unicode Tag/BiDi scrubbing, pre-delivery safety/metadata auditing, and user-approved opt-in lifecycle hooks) and live dogfooding on its own 44,000-character research encyclopedia (`Slop Score 56 -> 0`, `change_rate 0.8%`, `length_ratio 99.8%`).
+Built from primary-source verification across **31+ open-source repositories**, **31 API-verified academic papers**, **Wikipedia `WP:AISIGNS`**, and 4-language editorial fieldwork, then validated with **30/30 automated unit & CLI tests** (including universal UTF-8/UTF-16/UTF-32 stdin & file decoding under Windows CP949 locales, Unicode Tag/BiDi scrubbing, expected-language line & CJK locale-drift checks, pre-delivery safety/metadata auditing, and user-approved opt-in lifecycle hooks) and live dogfooding on its own 44,000-character research encyclopedia (`Slop Score 56 -> 0`, `change_rate 0.8%`, `length_ratio 99.8%`).
 
 ---
 
@@ -29,7 +29,7 @@ Built from primary-source verification across **31+ open-source repositories**, 
   - `clean-unicode`: Scrubs invisible Unicode watermarks/artifacts outside code blocks while preserving emoji ZWJ sequences (`👨‍👩‍👧‍👦`).
   - `verify`: Runs 8 deterministic gates (`protected_spans`, `change_rate`, `length_ratio`, `negation_parity`, `epistemic_hedges`, `lexical_regression`, `academic_register`, `delivery_hygiene`) and exits `1` on any `FAIL`.
   - `diff-report`: Outputs a Markdown before/after metrics table, gate breakdown, and numbered line diffs.
-  - `guard`: Runs pre-delivery checks for leaked tool syntax, unfinished placeholders (`TODO`/`TBD`/`FIXME`/`INSERT_*`), accidental script-mixing (`--script-mix`), `U+FFFD` encoding errors, PII/local-infrastructure leaks, and hidden OOXML (`.docx`/`.xlsx`/`.pptx`) or `.pdf` metadata.
+  - `guard`: Runs pre-delivery checks on files, directories, or stdin (`-`) for leaked tool syntax, unfinished placeholders (`TODO`/`TBD`/`FIXME`/`INSERT_*`), wrong-language lines & CJK locale drift (`--lang <ko|en|ja|zh|zh-cn|zh-tw|es|fr|de|pt|ru|ar|hi>`), accidental script-mixing (`--script-mix`), `U+FFFD` encoding errors, PII/local-infrastructure leaks, and hidden OOXML (`.docx`/`.xlsx`/`.pptx`) or `.pdf` metadata.
 
 ---
 
@@ -58,7 +58,7 @@ anti-slop-editor/
 │       └── scripts/
 │           ├── slop_engine.py                     # Zero-dep Python stdlib CLI (scan/clean-unicode/verify/diff-report/guard)
 │           ├── install_hooks.py                   # User-approved opt-in hooks.json merger/uninstaller (--dry-run / --approve)
-│           └── test_slop_engine.py                # 26 unit, false-positive, Unicode I/O, 8-gate verify, guard, hooks & CLI tests
+│           └── test_slop_engine.py                # 30 unit, false-positive, Unicode I/O, 8-gate verify, guard, hooks & CLI tests
 └── docs/
     ├── ai_slop_removal_encyclopedia.md            # 4-language research encyclopedia (7-layer stack, 31 papers, 31+ repos)
     └── dogfood_diff_report.md                     # Live dogfooding metrics & numbered revision report (56 -> 0)
@@ -97,7 +97,7 @@ See [`skill/anti-slop-editor/references/hooks-and-consent.md`](./skill/anti-slop
 ## CLI & Verification Tests
 
 ```bash
-# 1. Run all 26 automated unit & CLI tests (Python 3 stdlib only)
+# 1. Run all 30 automated unit & CLI tests (Python 3 stdlib only)
 python -B skill/anti-slop-editor/scripts/test_slop_engine.py -v
 
 # 2. Pre-scan a draft
@@ -112,8 +112,8 @@ python -B skill/anti-slop-editor/scripts/slop_engine.py verify --before draft_cl
 # 5. Generate Markdown diff and metrics report
 python -B skill/anti-slop-editor/scripts/slop_engine.py diff-report --before draft_clean.md --after edited.md --genre auto --mode refactor
 
-# 6. Run pre-delivery safety & metadata guard (PII, placeholders, script mix, OOXML/PDF metadata)
-python -B skill/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ --script-mix
+# 6. Run pre-delivery safety, expected-language & metadata guard (files, dirs, or '-' stdin)
+python -B skill/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ --lang ko --script-mix
 ```
 
 ---
@@ -122,7 +122,7 @@ python -B skill/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ -
 
 | Check | Result |
 | :--- | :--- |
-| Automated Test Suite (`test_slop_engine.py`) | **26 / 26 OK** (`covering 4-language detection, Korean literal-context false-positive immunity, single-metric comma-rate immunity, Chinese X-tier immunity, protected zones, Unicode Tag/BiDi scrubbing with emoji ZWJ preservation, universal UTF-8/UTF-16/UTF-32 stdin & file decoding under CP949 locales, all 8 verify gates including delivery_hygiene, guard PII/script-mix/OOXML metadata checks, opt-in PostToolUse/PreToolUse/Stop hooks, consent installer, and 5 CLI subcommands`) |
+| Automated Test Suite (`test_slop_engine.py`) | **30 / 30 OK** (`covering 4-language detection, Korean literal-context false-positive immunity, single-metric comma-rate immunity, Chinese X-tier immunity, protected zones, Unicode Tag/BiDi scrubbing with emoji ZWJ preservation, universal UTF-8/UTF-16/UTF-32 stdin & file decoding under CP949 locales, all 8 verify gates including delivery_hygiene & language-drift detection, guard --lang/stdin/PII/script-mix/OOXML metadata checks, opt-in PostToolUse/PreToolUse/Stop hooks, consent installer, and 5 CLI subcommands`) |
 | Live Dogfooding on [`docs/ai_slop_removal_encyclopedia.md`](./docs/ai_slop_removal_encyclopedia.md) | **Slop Score `56 -> 0`**, active families **`3 -> 0`**, change rate **`0.8%`**, length ratio **`99.8%`**, **`protected_spans` / `lexical_regression` / `epistemic_hedges` / `academic_register` all `PASS`** (see [`docs/dogfood_diff_report.md`](./docs/dogfood_diff_report.md)) |
 
 ---

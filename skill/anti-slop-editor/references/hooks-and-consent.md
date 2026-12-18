@@ -44,4 +44,5 @@ When installing `anti-slop-editor` in a new workspace, machine, or agent runtime
 ## 3. Exclusions (`.antislopignore`) & Other Runtimes
 
 - **`.antislopignore`:** Place glob patterns (one per line, `#` for comments) at the project root to skip intentional fixtures (e.g., `docs/dogfood_diff_report.md`, `fixtures/*.md`). Common test files (`*test_*.py`, `*_test.py`, `*/tests/*`, `*/evals/*`) are excluded by default unless `ANTI_SLOP_STRICT_TESTS=1` is set.
+- **Optional `Stop` language enforcement (`ANTI_SLOP_EXPECTED_LANG`):** Set `ANTI_SLOP_EXPECTED_LANG=ko` (or `en`, `ja`, `zh-cn`, `zh-tw`, etc.) in the hook environment to also have `Stop` catch wrong-language prose lines in edited documents; leave unset in multilingual workspaces.
 - **Non-Antigravity environments:** If the host tool uses another hook config (for example, a Git `.git/hooks/pre-commit` script or another agent's settings JSON), follow the exact same opt-in consent step before writing any hook file: preview the exact command (`python <skill_dir>/scripts/slop_engine.py guard <staged_files>`), ask the user for approval, and keep prose rewriting manual.
