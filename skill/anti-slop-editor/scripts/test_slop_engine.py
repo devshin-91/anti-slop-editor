@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -390,6 +391,79 @@ class TestCLISubcommands(unittest.TestCase):
                 self.assertEqual(data_file["invisible_unicode"]["total"], 1, enc)
                 self.assertEqual(data_file["route_hint"], "heavy", enc)
                 self.assertEqual(data_file["hit_count"], data_stdin["hit_count"], enc)
+
+
+class TestTagBlockBiDiAndDeliveryGuard(unittest.TestCase):
+    def test_unicode_tag_block_and_bidi_override_detected_and_cleaned(self) -> None:
+        raw = "Normal text\u202eoverride\u2066iso\U000E0020tag and emoji 👨‍👩‍👧‍👦 intact."
+        info = se.detect_invisible_unicode(raw)
+        self.assertGreaterEqual(info["total"], 3)
+        self.assertIn("U+202E", info["counts"])
+        self.assertIn("U+2066", info["counts"])
+        self.assertIn("U+E0020", info["counts"])
+
+        cleaned, summary = se.clean_invisible_unicode(raw)
+        self.assertGreaterEqual(summary["total_cleaned"], 3)
+        self.assertNotIn("\u202e", cleaned)
+        self.assertNotIn("\u2066", cleaned)
+        self.assertNotIn("\U000E0020", cleaned)
+        self.assertIn("👨‍👩‍👧‍👦", cleaned)
+
+    def test_delivery_hygiene_gate_catches_tool_syntax_and_placeholders(self) -> None:
+        before = "We measured 120ms latency in staging."
+        leaked = "We measured 120ms latency in staging.\n<invoke name='bash'></invoke>"
+        res_leak = se.verify_edit(before, leaked, genre="tech", mode="refactor")
+        self.assertEqual(res_leak["overall"], "FAIL")
+        self.assertEqual(res_leak["gates"]["delivery_hygiene"]["status"], "FAIL")
+
+        todo_after = "We measured 120ms latency in staging. TODO add production metrics."
+        res_todo = se.verify_edit(before, todo_after, genre="tech", mode="refactor")
+        self.assertEqual(res_todo["gates"]["delivery_hygiene"]["status"], "WARN")
+        self.assertIn("TODO", res_todo["gates"]["delivery_hygiene"]["placeholders"])
+
+    def test_guard_detects_script_mix_pii_and_ooxml_metadata(self) -> None:
+        script = str(SCRIPT_DIR / "slop_engine.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            bad_md = p / "leaky.md"
+            bad_md.write_text(
+                "한국어 보고서 본문입니다. 갑자기 ошибка가 섞이고 local path C:\\Users\\alice\\secret.txt 및\n"
+                "이메일 alice@example.org 가 포함되었습니다.\n",
+                encoding="utf-8",
+            )
+            good_md = p / "clean.md"
+            good_md.write_text(
+                "한국어 보고서 본문입니다. `C:\\Users\\demo`와 \"ошибка\" 인용은 보호 구간입니다.\n",
+                encoding="utf-8",
+            )
+            # Create minimal OOXML .docx with comments + hidden metadata PII
+            bad_docx = p / "draft.docx"
+            with zipfile.ZipFile(bad_docx, "w") as zf:
+                zf.writestr("docProps/core.xml", "<cp:coreProperties><dc:creator>Bob</dc:creator></cp:coreProperties>")
+                zf.writestr("word/comments1.xml", "<w:comments><w:comment>010-1234-5678</w:comment></w:comments>")
+                zf.writestr("word/document.xml", "<w:document><w:ins w:id='1'/></w:document>")
+
+            # guard FAILs on leaky.md + draft.docx (script-mix + PII + comments PII)
+            r_fail = subprocess.run(
+                [sys.executable, script, "guard", str(p), "--script-mix", "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(r_fail.returncode, 1)
+            g_data = json.loads(r_fail.stdout)
+            self.assertEqual(g_data["overall"], "FAIL")
+            self.assertTrue(any("leaky.md" in x["file"] and x["script_mix"] for x in g_data["text_issues"]))
+            self.assertTrue(any("leaky.md" in x["file"] and "windows_user_path" in x["hits"] for x in g_data["pii_findings"]))
+            self.assertTrue(any("draft.docx" in x["file"] and x["fail"] and x["review"] for x in g_data["meta_findings"]))
+
+            # guard skips excluded pattern and warns/fails cleanly on clean.md
+            # Note: find_pii_patterns scans raw text intentionally so even inline code paths get caught unless excluded
+            r_clean_excl = subprocess.run(
+                [sys.executable, script, "guard", str(good_md), "--warn-pii", "--script-mix", "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(r_clean_excl.returncode, 0)
+            c_data = json.loads(r_clean_excl.stdout)
+            self.assertEqual(c_data["text_issues"], [])
 
 
 if __name__ == "__main__":

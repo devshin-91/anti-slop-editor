@@ -11,8 +11,11 @@ Subcommands:
   clean-unicode  Scrub invisible Unicode watermarks/artifacts outside code blocks.
   verify         Run deterministic post-rewrite gates (protected tokens, change rate,
                  length floor, negation parity, epistemic hedges, P1 lexical regression,
-                 and academic register protection).
+                 academic register protection, and delivery hygiene).
   diff-report    Produce a Markdown metrics table, gate breakdown, and numbered diff.
+  guard          Pre-delivery audit for leaked tool-call syntax, unfinished placeholders,
+                 accidental script mixing, U+FFFD encoding corruption, PII/local paths,
+                 and hidden metadata inside OOXML (.docx/.xlsx/.pptx) & PDF files.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import codecs
 from collections import Counter
 from dataclasses import dataclass, field
 import difflib
+import fnmatch
 import json
 import locale
 import math
@@ -30,6 +34,7 @@ import re
 import sys
 import unicodedata
 from typing import Any
+import zipfile
 
 
 # Ensure UTF-8 I/O on Windows consoles/pipes (including stdin)
@@ -63,8 +68,24 @@ INVISIBLE_CHARS = {
     "\u200b": ("U+200B", "ZERO WIDTH SPACE", ""),
     "\u200c": ("U+200C", "ZERO WIDTH NON-JOINER", ""),
     "\u200d": ("U+200D", "ZERO WIDTH JOINER", ""),
+    "\u2060": ("U+2060", "WORD JOINER", ""),
+    "\u00ad": ("U+00AD", "SOFT HYPHEN", ""),
+    "\u202a": ("U+202A", "LEFT-TO-RIGHT EMBEDDING", ""),
+    "\u202b": ("U+202B", "RIGHT-TO-LEFT EMBEDDING", ""),
+    "\u202c": ("U+202C", "POP DIRECTIONAL FORMATTING", ""),
+    "\u202d": ("U+202D", "LEFT-TO-RIGHT OVERRIDE", ""),
+    "\u202e": ("U+202E", "RIGHT-TO-LEFT OVERRIDE", ""),
+    "\u2066": ("U+2066", "LEFT-TO-RIGHT ISOLATE", ""),
+    "\u2067": ("U+2067", "RIGHT-TO-LEFT ISOLATE", ""),
+    "\u2068": ("U+2068", "FIRST STRONG ISOLATE", ""),
+    "\u2069": ("U+2069", "POP DIRECTIONAL ISOLATE", ""),
     "\ufeff": ("U+FEFF", "BYTE ORDER MARK / ZWNBSP", ""),
 }
+
+
+def _is_unicode_tag_char(ch: str) -> bool:
+    """Return True for invisible Unicode Tag block characters (U+E0000-U+E007F)."""
+    return 0xE0000 <= ord(ch) <= 0xE007F
 
 
 @dataclass(frozen=True)
@@ -689,11 +710,15 @@ def mask_protected_spans(text: str, mask_quotes: bool = True) -> tuple[str, dict
 
 
 def _is_emoji_like(ch: str) -> bool:
+    if not ch:
+        return False
     cp = ord(ch)
     return (
         0x1F000 <= cp <= 0x1FAFF
         or 0x2600 <= cp <= 0x27BF
-        or cp in (0xFE0F, 0x20E3)
+        or 0xFE00 <= cp <= 0xFE0F
+        or 0x1F3FB <= cp <= 0x1F3FF
+        or cp in (0x20E3, 0x2640, 0x2642, 0x2764)
     )
 
 
@@ -710,14 +735,18 @@ def detect_invisible_unicode(text: str) -> dict[str, Any]:
         if ch == "\n":
             line += 1
             continue
-        if ch in INVISIBLE_CHARS:
+        if ch in INVISIBLE_CHARS or _is_unicode_tag_char(ch):
             # Do not flag ZWJ when legitimately joining emoji pictographs
             if ch == "\u200d":
                 prev_ch = text[idx - 1] if idx > 0 else ""
                 next_ch = text[idx + 1] if idx + 1 < len(text) else ""
                 if _is_emoji_like(prev_ch) or _is_emoji_like(next_ch):
                     continue
-            code, name, _ = INVISIBLE_CHARS[ch]
+            if _is_unicode_tag_char(ch):
+                code = f"U+{ord(ch):05X}"
+                name = unicodedata.name(ch, "TAG CHARACTER")
+            else:
+                code, name, _ = INVISIBLE_CHARS[ch]
             counts[code] = counts.get(code, 0) + 1
             if len(positions) < 25:
                 positions.append({"code": code, "name": name, "line": line, "offset": idx})
@@ -749,14 +778,18 @@ def clean_invisible_unicode(text: str) -> tuple[str, dict[str, Any]]:
         masked_ch = masked[idx]
         # Inside protected code/frontmatter/URL: masked_ch is ' ' while orig_ch may differ
         is_protected = (masked_ch == " " and orig_ch != " ")
-        if not is_protected and orig_ch in INVISIBLE_CHARS:
+        if not is_protected and (orig_ch in INVISIBLE_CHARS or _is_unicode_tag_char(orig_ch)):
             if orig_ch == "\u200d":
                 prev_ch = text[idx - 1] if idx > 0 else ""
                 next_ch = text[idx + 1] if idx + 1 < len(text) else ""
                 if _is_emoji_like(prev_ch) or _is_emoji_like(next_ch):
                     out_chars.append(orig_ch)
                     continue
-            code, _, replacement = INVISIBLE_CHARS[orig_ch]
+            if _is_unicode_tag_char(orig_ch):
+                code = f"U+{ord(orig_ch):05X}"
+                replacement = ""
+            else:
+                code, _, replacement = INVISIBLE_CHARS[orig_ch]
             removed[code] = removed.get(code, 0) + 1
             if replacement:
                 out_chars.append(replacement)
@@ -1488,6 +1521,52 @@ def verify_edit(
             "message": f"Not applicable for genre '{detected_genre}'.",
         }
 
+    # Gate 8: Delivery hygiene guard (leaked tool syntax, U+FFFD, invisible Unicode, placeholders)
+    after_hygiene = check_delivery_hygiene(after)
+    before_hygiene = check_delivery_hygiene(before)
+    new_placeholders = [
+        p for p in after_hygiene["placeholders"]
+        if p not in set(before_hygiene["placeholders"])
+    ]
+    a_uni = detect_invisible_unicode(after)
+    if after_hygiene["tool_syntax"] or a_uni["replacement_chars"] > 0:
+        bad_parts: list[str] = []
+        if after_hygiene["tool_syntax"]:
+            bad_parts.append(f"leaked tool/template syntax ({len(after_hygiene['tool_syntax'])})")
+        if a_uni["replacement_chars"] > 0:
+            bad_parts.append(f"broken U+FFFD replacement chars ({a_uni['replacement_chars']})")
+        gates["delivery_hygiene"] = {
+            "status": "FAIL",
+            "tool_syntax": after_hygiene["tool_syntax"],
+            "placeholders": after_hygiene["placeholders"],
+            "replacement_chars": a_uni["replacement_chars"],
+            "invisible_unicode": a_uni["total"],
+            "message": "Delivery hygiene failure: " + ", ".join(bad_parts) + ".",
+        }
+    elif new_placeholders or a_uni["total"] > 0:
+        warn_parts: list[str] = []
+        if new_placeholders:
+            warn_parts.append(f"new unfinished placeholder(s): {', '.join(new_placeholders[:5])}")
+        if a_uni["total"] > 0:
+            warn_parts.append(f"{a_uni['total']} invisible Unicode artifact(s) remaining")
+        gates["delivery_hygiene"] = {
+            "status": "WARN",
+            "tool_syntax": [],
+            "placeholders": after_hygiene["placeholders"],
+            "replacement_chars": 0,
+            "invisible_unicode": a_uni["total"],
+            "message": "; ".join(warn_parts) + ".",
+        }
+    else:
+        gates["delivery_hygiene"] = {
+            "status": "PASS",
+            "tool_syntax": [],
+            "placeholders": [],
+            "replacement_chars": 0,
+            "invisible_unicode": 0,
+            "message": "No leaked tool syntax, U+FFFD encoding errors, invisible Unicode, or new placeholders.",
+        }
+
     # Overall status
     statuses = [g["status"] for g in gates.values()]
     if "FAIL" in statuses:
@@ -1513,6 +1592,266 @@ def verify_edit(
 # ---------------------------------------------------------------------------
 # Formatters (Readable Markdown + Diff Report)
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Pre-Delivery Safety & Hygiene Guard (PII, Tool Syntax, Script Mix, Meta)
+# ---------------------------------------------------------------------------
+
+_GUARD_TEXT_EXT = {".md", ".txt", ".csv", ".json", ".yaml", ".yml", ".py", ".sh", ".html"}
+_GUARD_META_EXT = {".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm", ".pdf"}
+_GUARD_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
+
+_SCRIPT_FAMILIES = {
+    "latin": r"[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF\u0100-\u024F\u1E00-\u1EFF]",
+    "hangul": r"[\uAC00-\uD7AF\u3131-\u318E\u1100-\u11FF]",
+    "kana": r"[\u3040-\u30FF\u31F0-\u31FF]",
+    "cjk": r"[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]",
+    "cyrillic": r"[\u0400-\u04FF]",
+    "arabic": r"[\u0600-\u06FF\u0750-\u077F]",
+    "devanagari": r"[\u0900-\u097F]",
+}
+
+_PII_PATTERNS = {
+    "email": r"[\w.+-]+@[\w-]+\.[\w.-]*\w",
+    "phone_intl": r"\+\d{1,3}[-\s]?\(?\d{1,4}\)?[-\s]?\d{3,4}[-\s]?\d{3,4}\b",
+    "iban": r"\b[A-Z]{2}\d{2}[\s]?[\dA-Z]{4}[\s]?[\dA-Z]{4}[\s]?[\dA-Z]{4}(?:[\s]?[\dA-Z]{1,4}){0,5}\b",
+    "kr_rrn": r"(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[-–][1-8]\d{6}(?!\d)",
+    "kr_phone": r"(?<!\d)01[016789][-\s]?\d{3,4}[-\s]?\d{4}(?!\d)",
+    "us_ssn": r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)",
+    "jp_phone": r"(?<!\d)0[789]0[-\s]?\d{4}[-\s]?\d{4}(?!\d)",
+    "cn_id": r"(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dX](?![\dA-Za-z])",
+    "cn_phone": r"(?<!\d)1[3-9]\d{9}(?!\d)",
+    "windows_user_path": r"[A-Za-z]:\\+Users\\+(?!\.\.\.)[^\s`'\"\\<>|]+",
+    "unix_home_path": r"/(?:home|Users)/(?!\.\.\.)[A-Za-z0-9._-]+",
+    "machine_name": r"\bDESKTOP-[A-Z0-9]{5,}\b",
+    "internal_url": r"https?://[\w.-]*\.(?:internal|corp|local|lan)\b[\w./-]*",
+    "private_ip": r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b",
+}
+
+
+def check_delivery_hygiene(text: str, check_script_mix: bool = False) -> dict[str, Any]:
+    """Scan prose outside protected spans for leaked tool syntax, placeholders, and script mix."""
+    masked, _ = mask_protected_spans(text, mask_quotes=True)
+    # Strip Markdown link targets [label](url) so URLs inside parens don't confuse prose script ratio
+    masked = re.sub(r"\[[^\]]*\]\([^)]*\)", " ", masked)
+
+    tool_syntax = [
+        m.group(0)[:60]
+        for m in re.finditer(
+            r"</?(?:invoke|parameter|function_calls|tool_call|thought|antml:\w+|SQL)[^>]*>|"
+            r"<\|(?:im_start|im_end|eot_id|start_header_id|end_header_id)\|>",
+            masked,
+        )
+    ]
+    placeholders = [
+        m.group(0)
+        for m in re.finditer(
+            r"\b(?:TODO|TBD|FIXME|XXX_PLACEHOLDER|INSERT_[A-Z_]+|PASTE_[A-Z_]+)\b",
+            masked,
+        )
+    ]
+
+    script_mix: list[str] = []
+    if check_script_mix:
+        counts = {name: len(re.findall(rx, masked)) for name, rx in _SCRIPT_FAMILIES.items()}
+        counts = {k: v for k, v in counts.items() if v > 0}
+        if counts:
+            primary = max(counts, key=lambda k: counts[k])
+            total = sum(counts.values())
+            for name, minority in counts.items():
+                if name in ("latin", primary):
+                    continue
+                if frozenset({primary, name}) == frozenset({"kana", "cjk"}):
+                    continue
+                # Intentional multilingual section threshold (>=10 chars and >10% of script chars)
+                if minority >= 10 and minority > total * 0.10:
+                    continue
+                rx = _SCRIPT_FAMILIES[name]
+                for m in re.finditer(rx, masked):
+                    ctx = masked[max(0, m.start() - 16) : m.end() + 16].replace("\n", " ").strip()
+                    script_mix.append(f"{name}: {ctx!r}")
+                    if len(script_mix) >= 10:
+                        break
+
+    return {
+        "tool_syntax": tool_syntax,
+        "placeholders": placeholders,
+        "script_mix": script_mix,
+    }
+
+
+def find_pii_patterns(text: str, sensitive_terms: tuple[str, ...] = ()) -> dict[str, list[str]]:
+    """Find potential PII or local-infrastructure leaks in plain text."""
+    hits: dict[str, list[str]] = {}
+    for kind, rx in _PII_PATTERNS.items():
+        found = sorted(set(re.findall(rx, text)))
+        if found:
+            hits[kind] = found[:5]
+    if sensitive_terms:
+        matched = [t for t in sensitive_terms if t and t.lower() in text.lower()]
+        if matched:
+            hits["custom_term"] = matched[:5]
+    return hits
+
+
+def inspect_document_metadata(path: Path, sensitive_terms: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+    """Inspect OOXML (.docx/.xlsx/.pptx) or PDF files for hidden metadata & PII leaks."""
+    suffix = path.suffix.lower()
+    review: list[str] = []
+    fail: list[str] = []
+
+    if suffix in (".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm"):
+        try:
+            with zipfile.ZipFile(path) as zf:
+                parts = zf.namelist()
+
+                def _read_part(name: str) -> str:
+                    return zf.read(name).decode("utf-8", errors="ignore") if name in parts else ""
+
+                core = _read_part("docProps/core.xml")
+                app = _read_part("docProps/app.xml")
+                for tag in ("dc:creator", "cp:lastModifiedBy", "dc:title", "dc:subject", "dc:description", "cp:keywords"):
+                    m = re.search(rf"<{tag}[^>]*>([^<]+)</{tag}>", core)
+                    if m and m.group(1).strip():
+                        review.append(f"{tag} = {m.group(1).strip()}")
+                for tag in ("Company", "Manager", "Template", "HyperlinkBase"):
+                    m = re.search(rf"<{tag}[^>]*>([^<]+)</{tag}>", app)
+                    if m and m.group(1).strip():
+                        review.append(f"{tag} = {m.group(1).strip()}")
+                if "docProps/custom.xml" in parts:
+                    review.append("custom properties: docProps/custom.xml")
+                for part in parts:
+                    if re.search(r"comments\d*\.xml$|commentsExtended|threadedComments|/comments/", part):
+                        review.append(f"comments part: {part}")
+                doc_xml = _read_part("word/document.xml")
+                tracked = len(re.findall(r"<w:(?:ins|del)\b", doc_xml))
+                if tracked:
+                    review.append(f"tracked changes: {tracked}")
+                wb_xml = _read_part("xl/workbook.xml")
+                for m in re.finditer(r'<sheet\b[^>]*name="([^"]*)"[^>]*state="(hidden|veryHidden)"', wb_xml):
+                    review.append(f"hidden sheet: {m.group(1)} ({m.group(2)})")
+                for part in parts:
+                    if part.endswith((".xml", ".rels", ".vml")):
+                        plain = re.sub(r"<[^>]+>", " ", _read_part(part))
+                        pii_hits = find_pii_patterns(plain, sensitive_terms)
+                        if pii_hits:
+                            fail.append(f"{part}: {pii_hits}")
+        except zipfile.BadZipFile:
+            fail.append("Corrupt OOXML archive (cannot inspect zip entries)")
+        return review, fail
+
+    if suffix == ".pdf":
+        data = path.read_bytes()
+        latin = data.decode("latin-1", errors="ignore")
+        for field_name in ("Author", "Creator", "Producer", "Title", "Subject", "Keywords"):
+            for m in re.finditer(rf"/{field_name}\s*\(((?:\\.|[^\\)])*)\)", latin):
+                review.append(f"/{field_name} = {m.group(1)[:120]}")
+        if re.search(r"<x:xmpmeta", latin):
+            review.append("XMP metadata block present")
+        if re.search(r"/ObjStm", latin):
+            review.append("Compressed /ObjStm streams present (uncompressed stdlib inspect only)")
+        pii_hits = find_pii_patterns(data.decode("utf-8", errors="ignore"), sensitive_terms)
+        if pii_hits:
+            fail.append(f"text: {pii_hits}")
+    return review, fail
+
+
+def run_guard(
+    targets: list[Path],
+    sensitive_terms: tuple[str, ...] = (),
+    excludes: tuple[str, ...] = (),
+    check_script_mix: bool = False,
+    fail_on_pii: bool = True,
+) -> dict[str, Any]:
+    """Run pre-delivery hygiene, PII, encoding, and OOXML/PDF metadata checks across files/dirs."""
+    text_issues: list[dict[str, Any]] = []
+    pii_findings: list[dict[str, Any]] = []
+    meta_findings: list[dict[str, Any]] = []
+    scanned_text_files = 0
+    scanned_meta_files = 0
+    missing_paths: list[str] = []
+
+    for target in targets:
+        if not target.exists():
+            missing_paths.append(str(target))
+            continue
+        items = [target] if target.is_file() else sorted(f for f in target.rglob("*") if f.is_file())
+        for f in items:
+            if _GUARD_SKIP_DIRS & set(f.parts):
+                continue
+            posix = f.resolve().as_posix()
+            if excludes and any(fnmatch.fnmatch(posix, g) or fnmatch.fnmatch(f.name, g) for g in excludes):
+                continue
+            ext = f.suffix.lower()
+            if (ext in _GUARD_TEXT_EXT) or (target.is_file() and ext not in _GUARD_META_EXT):
+                scanned_text_files += 1
+                txt = _decode_unicode_bytes(f.read_bytes())
+                hyg = check_delivery_hygiene(txt, check_script_mix=check_script_mix)
+                uni = detect_invisible_unicode(txt)
+                if hyg["tool_syntax"] or hyg["placeholders"] or hyg["script_mix"] or uni["replacement_chars"] or uni["total"]:
+                    text_issues.append({
+                        "file": str(f),
+                        "tool_syntax": hyg["tool_syntax"],
+                        "placeholders": hyg["placeholders"],
+                        "script_mix": hyg["script_mix"],
+                        "replacement_chars": uni["replacement_chars"],
+                        "invisible_unicode": uni["counts"],
+                    })
+                pii_hits = find_pii_patterns(txt, sensitive_terms)
+                if pii_hits:
+                    pii_findings.append({"file": str(f), "hits": pii_hits})
+            elif ext in _GUARD_META_EXT:
+                scanned_meta_files += 1
+                rev, fl = inspect_document_metadata(f, sensitive_terms)
+                if rev or fl:
+                    meta_findings.append({"file": str(f), "review": rev, "fail": fl})
+
+    has_fail = bool(
+        missing_paths
+        or text_issues
+        or (fail_on_pii and pii_findings)
+        or any(m["fail"] for m in meta_findings)
+    )
+    overall = "FAIL" if has_fail else ("REVIEW" if (pii_findings or any(m["review"] for m in meta_findings)) else "PASS")
+    return {
+        "overall": overall,
+        "scanned_text_files": scanned_text_files,
+        "scanned_meta_files": scanned_meta_files,
+        "missing_paths": missing_paths,
+        "text_issues": text_issues,
+        "pii_findings": pii_findings,
+        "meta_findings": meta_findings,
+    }
+
+
+def format_guard_markdown(res: dict[str, Any]) -> str:
+    lines = [
+        f"# Pre-Delivery Guard Report — `{res['overall']}`",
+        "",
+        f"- **Scanned Text Files:** `{res['scanned_text_files']}` | **Document Metadata Files:** `{res['scanned_meta_files']}`",
+        "",
+    ]
+    if res["missing_paths"]:
+        lines.append(f"- **FAIL (Missing Paths):** {', '.join(res['missing_paths'])}")
+    if res["text_issues"]:
+        lines.append("## Hygiene / Unicode / Syntax Issues")
+        for item in res["text_issues"]:
+            lines.append(f"- `{item['file']}`: `{json.dumps({k: v for k, v in item.items() if k != 'file' and v}, ensure_ascii=False)}`")
+    if res["pii_findings"]:
+        lines.append("## Potential PII / Local-Infrastructure Hits")
+        for item in res["pii_findings"]:
+            lines.append(f"- `{item['file']}`: `{json.dumps(item['hits'], ensure_ascii=False)}`")
+    if res["meta_findings"]:
+        lines.append("## Document Metadata Inspection (OOXML / PDF)")
+        for item in res["meta_findings"]:
+            if item["fail"]:
+                lines.append(f"- **FAIL** `{item['file']}`: `{item['fail']}`")
+            for r in item["review"]:
+                lines.append(f"- **REVIEW** `{item['file']}`: {r}")
+    if not any([res["missing_paths"], res["text_issues"], res["pii_findings"], res["meta_findings"]]):
+        lines.append("All inspected files are clean (`PASS`).")
+    return "\n".join(lines) + "\n"
+
 
 def format_scan_markdown(res: dict[str, Any]) -> str:
     lines = [
@@ -1753,6 +2092,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--mode", choices=("refactor", "recreate"), default="refactor")
     p_diff.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
+    # guard
+    p_guard = sub.add_parser(
+        "guard",
+        help="Pre-delivery audit for leaked tool syntax, placeholders, PII, Unicode corruption, and OOXML/PDF metadata.",
+    )
+    p_guard.add_argument("paths", nargs="+", help="File(s) or directory path(s) to inspect.")
+    p_guard.add_argument("--sensitive", action="append", default=[], help="Extra sensitive term/name to flag (repeatable).")
+    p_guard.add_argument("--exclude", action="append", default=[], help="Glob pattern to skip (repeatable).")
+    p_guard.add_argument("--script-mix", action="store_true", help="Flag stray unexpected script characters outside quotes/code.")
+    p_guard.add_argument("--warn-pii", action="store_true", help="Downgrade plain-text PII hits from FAIL to REVIEW (OOXML/PDF metadata PII still fails).")
+    p_guard.add_argument("--json", action="store_true", help="Emit JSON instead of Markdown.")
+
     return parser
 
 
@@ -1810,6 +2161,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(report)
         return 0
+
+    if args.command == "guard":
+        res = run_guard(
+            targets=[Path(p) for p in args.paths],
+            sensitive_terms=tuple(args.sensitive),
+            excludes=tuple(args.exclude),
+            check_script_mix=args.script_mix,
+            fail_on_pii=not args.warn_pii,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(format_guard_markdown(res))
+        return 1 if res["overall"] == "FAIL" else 0
 
     return 2
 

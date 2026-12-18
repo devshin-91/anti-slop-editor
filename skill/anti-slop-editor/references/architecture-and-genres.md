@@ -104,3 +104,13 @@ Grounded in `StoryScope` (`arXiv:2604.03136`), `arXiv:2611.01284`, and SillyTave
 - **Kill written-essay stiffness ("입이 걸리는 문장"):** Break stacked noun modifiers and multi-clause written sentences into natural single-breath clauses; strip robotic connective chains (`더 나아가 / 뿐만 아니라 / Furthermore`) and replace eye-only formatting (parenthetical citations, slash stacks) with speakable phrasing.
 - **Preserve vocal breath, ending cadence, and subtext:** Allow authentic spoken disfluencies (`"어, 음..."`), intentional pauses (`...`, `--`), and clean sentence-ending tone drops (`語尾処理`) instead of over-polishing dialogue into sterile textbook prose.
 - **Optional handoff to `voice-directing-mastery` (`production` mode, if installed):** Once the plain script passes `verify`, if companion skill `voice-directing-mastery` (`~/.gemini/config/skills/voice-directing-mastery/SKILL.md`) is installed, delegate vocal casting (6-axis Voice Design), Laban/Rodenburg/Navarasa tone directing, and engine-specific tag insertion (ElevenLabs `Eleven v3` / `Multilingual v2` vs Google AI Studio `gemini-3.8-flash-tts`) to it in **`production` mode**. If not installed, skip the handoff and deliver the verified spoken script directly without attempting to load missing companion files.
+
+---
+
+## 4. Delivery Integrity, Claim Grounding & Pre-Delivery Guard
+
+Prose polish fails if factual errors, leaked internal paths, or hidden document metadata ship with clean wording:
+1. **Verified vs. Unverified Separation:** Keep numbers, versions, DOIs, quotes, and file paths source-verified (`file:line` or URL/command output); label volatile facts (`prices`, `latest` releases, `rankings`) as time-bound or unverified rather than guessing.
+2. **Requirement ↔ Deliverable 1:1 Coverage:** Never replace requested body details with a high-level summary table; list any skipped or partial inputs explicitly with reasons.
+3. **Anti-Sycophancy & Gate Honesty:** Never override a failed verification gate (`verify` or `guard`) or invert a factual judgment due to user pressure without new evidence.
+4. **Pre-Delivery `guard` Sweep:** Run `slop_engine.py guard <path>` before handing over deliverables to catch leaked `<invoke>`/template syntax, `TODO`/`TBD`/`INSERT_*` placeholders, `U+FFFD` encoding errors, stray mixed-script characters (`--script-mix` for single-language text), PII/local paths (`C:\Users\<user>`, emails, phone/ID numbers), and hidden `.docx`/`.xlsx`/`.pptx`/`.pdf` properties, comments, tracked changes, or hidden sheets.

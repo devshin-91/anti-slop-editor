@@ -2,7 +2,7 @@
 
 **Research-grounded Antigravity Agent Skill and zero-dependency Python verification engine that removes AI slop (AI투, 번역투, AI臭さ, AI味, structural/RLHF tells, and invisible Unicode artifacts) across Korean, English, Japanese, and Chinese (Simplified & Traditional) without breaking facts, numbers, citations, register, or personal voice.**
 
-Built from primary-source verification across **31+ open-source repositories**, **31 API-verified academic papers**, **Wikipedia `WP:AISIGNS`**, and 4-language editorial fieldwork, then validated with **20/20 automated unit & CLI tests** (including universal UTF-8/UTF-16/UTF-32 stdin & file decoding under Windows CP949 locales) and live dogfooding on its own 44,000-character research encyclopedia (`Slop Score 56 -> 0`, `change_rate 0.8%`, `length_ratio 99.8%`).
+Built from primary-source verification across **31+ open-source repositories**, **31 API-verified academic papers**, **Wikipedia `WP:AISIGNS`**, and 4-language editorial fieldwork, then validated with **23/23 automated unit & CLI tests** (including universal UTF-8/UTF-16/UTF-32 stdin & file decoding under Windows CP949 locales, Unicode Tag/BiDi scrubbing, and pre-delivery safety/metadata auditing) and live dogfooding on its own 44,000-character research encyclopedia (`Slop Score 56 -> 0`, `change_rate 0.8%`, `length_ratio 99.8%`).
 
 ---
 
@@ -12,7 +12,7 @@ Built from primary-source verification across **31+ open-source repositories**, 
 2. **Calibrate to the Human Band (False-Positive Defense):** Never escalate to high-risk from a single metric (such as Korean connective-ending comma density or em-dash count alone). Escalation requires **2+ independent signal families**. Respect literal usage exclusions (`카메라 렌즈`, `화면 잠금 해제`, `벽지 무늬`, `맥을 짚다`) and empirically debunked Chinese X-tier myths (`首先/其次/总之`, `这意味着/这表明`, `赋能/闭环/抓手`).
 3. **`Rewrite -> Replace -> Delete` & Over-Edit Caps:** Avoid hollowing out text with blind deletion. In `refactor` mode, changes `> 30%` trigger a warning, changes `> 50%` fail the gate, and length `< 70%` triggers a content-collapse review.
 4. **Venue & Voice Precedence:** Match user writing samples over general style rules. Enforce strict register separation across 6 genres (`blog`, `tech`/80% ASD-STE100, `academic`, `fiction`, `sns`, `business`), blocking colloquialization in academic prose (`降重 ≠ 口语化`).
-5. **Deterministic Pre-Scan + 7-Gate Post-Rewrite Verification:** Every editing pass is bracketed by `slop_engine.py scan` and `slop_engine.py verify`.
+5. **Deterministic Pre-Scan + 8-Gate Post-Rewrite Verification & Delivery Guard:** Every editing pass is bracketed by `slop_engine.py scan`, `slop_engine.py verify`, and `slop_engine.py guard`.
 
 ---
 
@@ -25,10 +25,11 @@ Built from primary-source verification across **31+ open-source repositories**, 
   - `recreate`: Bare fact-sheet extraction followed by fresh drafting under genre rules and gate verification.
 - **4 Languages (5 Locale Variants):** Korean (`ko`), English (`en`), Japanese (`ja`), Chinese Simplified (`zh-cn`), and Chinese Traditional / Taiwan (`zh-tw`).
 - **Zero-Dependency Deterministic Engine (`slop_engine.py`, Python 3 stdlib only):**
-  - `scan`: Language & genre auto-detection, protected-span masking (YAML frontmatter, fenced/inline code, LaTeX math, URLs, direct quotes), invisible Unicode detection (`U+202F`, `U+00A0`, `U+200B`–`U+200D`, `U+FEFF`), multi-family pattern scanning with literal exclusion windows, rhythm stats, and `route_hint` (`light` / `standard` / `heavy`).
+  - `scan`: Language & genre auto-detection, protected-span masking (YAML frontmatter, fenced/inline code, LaTeX math, URLs, direct quotes), invisible Unicode detection (`U+202F`, `U+00A0`, `U+200B`–`U+200D`, `U+2060`, `U+00AD`, BiDi controls `U+202A`–`U+202E`/`U+2066`–`U+2069`, Unicode Tag block `U+E0000`–`U+E007F`, `U+FEFF`), multi-family pattern scanning with literal exclusion windows, rhythm stats, and `route_hint` (`light` / `standard` / `heavy`).
   - `clean-unicode`: Scrubs invisible Unicode watermarks/artifacts outside code blocks while preserving emoji ZWJ sequences (`👨‍👩‍👧‍👦`).
-  - `verify`: Runs 7 deterministic gates (`protected_spans`, `change_rate`, `length_ratio`, `negation_parity`, `epistemic_hedges`, `lexical_regression`, `academic_register`) and exits `1` on any `FAIL`.
+  - `verify`: Runs 8 deterministic gates (`protected_spans`, `change_rate`, `length_ratio`, `negation_parity`, `epistemic_hedges`, `lexical_regression`, `academic_register`, `delivery_hygiene`) and exits `1` on any `FAIL`.
   - `diff-report`: Outputs a Markdown before/after metrics table, gate breakdown, and numbered line diffs.
+  - `guard`: Runs pre-delivery checks for leaked tool syntax, unfinished placeholders (`TODO`/`TBD`/`FIXME`/`INSERT_*`), accidental script-mixing (`--script-mix`), `U+FFFD` encoding errors, PII/local-infrastructure leaks, and hidden OOXML (`.docx`/`.xlsx`/`.pptx`) or `.pdf` metadata.
 
 ---
 
@@ -51,8 +52,8 @@ anti-slop-editor/
 │       │   ├── lang-ja-zh.md                      # Japanese meiseki/textlint + ZH-CN 5.2M-char & ZH-TW rules
 │       │   └── voice-persona-template.md          # User writing-sample DNA distillation template
 │       └── scripts/
-│           ├── slop_engine.py                     # Zero-dep Python stdlib CLI (scan/clean-unicode/verify/diff-report)
-│           └── test_slop_engine.py                # 20 unit, false-positive, Unicode I/O, gate, and CLI E2E tests
+│           ├── slop_engine.py                     # Zero-dep Python stdlib CLI (scan/clean-unicode/verify/diff-report/guard)
+│           └── test_slop_engine.py                # 23 unit, false-positive, Unicode I/O, 8-gate verify, guard & CLI tests
 └── docs/
     ├── ai_slop_removal_encyclopedia.md            # 4-language research encyclopedia (7-layer stack, 31 papers, 31+ repos)
     └── dogfood_diff_report.md                     # Live dogfooding metrics & numbered revision report (56 -> 0)
@@ -74,7 +75,7 @@ Once installed, natural requests such as `"이 글에서 AI투랑 번역투 빼�
 ## CLI & Verification Tests
 
 ```bash
-# 1. Run all 20 automated unit & CLI tests (Python 3 stdlib only)
+# 1. Run all 23 automated unit & CLI tests (Python 3 stdlib only)
 python -B skill/anti-slop-editor/scripts/test_slop_engine.py -v
 
 # 2. Pre-scan a draft
@@ -83,11 +84,14 @@ python -B skill/anti-slop-editor/scripts/slop_engine.py scan draft.md --genre au
 # 3. Clean invisible Unicode artifacts outside code blocks
 python -B skill/anti-slop-editor/scripts/slop_engine.py clean-unicode draft.md --out draft_clean.md
 
-# 4. Run 7-gate deterministic verification after editing
+# 4. Run 8-gate deterministic verification after editing
 python -B skill/anti-slop-editor/scripts/slop_engine.py verify --before draft_clean.md --after edited.md --genre auto --mode refactor
 
 # 5. Generate Markdown diff and metrics report
 python -B skill/anti-slop-editor/scripts/slop_engine.py diff-report --before draft_clean.md --after edited.md --genre auto --mode refactor
+
+# 6. Run pre-delivery safety & metadata guard (PII, placeholders, script mix, OOXML/PDF metadata)
+python -B skill/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ --script-mix
 ```
 
 ---
@@ -96,7 +100,7 @@ python -B skill/anti-slop-editor/scripts/slop_engine.py diff-report --before dra
 
 | Check | Result |
 | :--- | :--- |
-| Automated Test Suite (`test_slop_engine.py`) | **20 / 20 OK** (`covering 4-language detection, Korean literal-context false-positive immunity, single-metric comma-rate immunity, Chinese X-tier immunity, protected zones, emoji ZWJ preservation, universal UTF-8/UTF-16/UTF-32 stdin & file decoding under CP949 locales, all 7 verify gates, and 4 CLI subcommands`) |
+| Automated Test Suite (`test_slop_engine.py`) | **23 / 23 OK** (`covering 4-language detection, Korean literal-context false-positive immunity, single-metric comma-rate immunity, Chinese X-tier immunity, protected zones, Unicode Tag/BiDi scrubbing with emoji ZWJ preservation, universal UTF-8/UTF-16/UTF-32 stdin & file decoding under CP949 locales, all 8 verify gates including delivery_hygiene, guard PII/script-mix/OOXML metadata checks, and 5 CLI subcommands`) |
 | Live Dogfooding on [`docs/ai_slop_removal_encyclopedia.md`](./docs/ai_slop_removal_encyclopedia.md) | **Slop Score `56 -> 0`**, active families **`3 -> 0`**, change rate **`0.8%`**, length ratio **`99.8%`**, **`protected_spans` / `lexical_regression` / `epistemic_hedges` / `academic_register` all `PASS`** (see [`docs/dogfood_diff_report.md`](./docs/dogfood_diff_report.md)) |
 
 ---

@@ -11,11 +11,11 @@ acknowledged below.
 
 ## 1. Runtime Environment & Standard Library
 
-### Python 3 Standard Library (`argparse`, `collections`, `dataclasses`, `difflib`, `json`, `math`, `pathlib`, `re`, `subprocess`, `sys`, `tempfile`, `unicodedata`, `unittest`)
+### Python 3 Standard Library (`argparse`, `codecs`, `collections`, `dataclasses`, `difflib`, `fnmatch`, `json`, `locale`, `math`, `pathlib`, `re`, `subprocess`, `sys`, `tempfile`, `unicodedata`, `unittest`, `zipfile`)
 - **Provider:** Python Software Foundation (PSF)
 - **License:** Python Software Foundation License Version 2 (PSF-2.0)
 - **URL:** https://docs.python.org/3/license.html
-- **Usage:** Deterministic 4-language scanner, Unicode artifact scrubber, 7-gate verifier, Markdown diff reporter (`skill/anti-slop-editor/scripts/slop_engine.py`), and 19-test suite (`test_slop_engine.py`). Not redistributed in this repository.
+- **Usage:** Deterministic 4-language scanner, Unicode artifact scrubber, 8-gate verifier, Markdown diff reporter, pre-delivery PII/OOXML/PDF metadata guard (`skill/anti-slop-editor/scripts/slop_engine.py`), and 23-test suite (`test_slop_engine.py`). Not redistributed in this repository.
 
 ---
 
