@@ -2,7 +2,7 @@
 
 **Research-grounded Antigravity Agent Skill and zero-dependency Python verification engine that removes AI slop (AI투, 번역투, AI臭さ, AI味, structural/RLHF tells, and invisible Unicode artifacts) across Korean, English, Japanese, and Chinese (Simplified & Traditional) without breaking facts, numbers, citations, register, or personal voice.**
 
-Built from primary-source verification across **31+ open-source repositories**, **31 API-verified academic papers**, **Wikipedia `WP:AISIGNS`**, and 4-language editorial fieldwork, then validated with **23/23 automated unit & CLI tests** (including universal UTF-8/UTF-16/UTF-32 stdin & file decoding under Windows CP949 locales, Unicode Tag/BiDi scrubbing, and pre-delivery safety/metadata auditing) and live dogfooding on its own 44,000-character research encyclopedia (`Slop Score 56 -> 0`, `change_rate 0.8%`, `length_ratio 99.8%`).
+Built from primary-source verification across **31+ open-source repositories**, **31 API-verified academic papers**, **Wikipedia `WP:AISIGNS`**, and 4-language editorial fieldwork, then validated with **26/26 automated unit & CLI tests** (including universal UTF-8/UTF-16/UTF-32 stdin & file decoding under Windows CP949 locales, Unicode Tag/BiDi scrubbing, pre-delivery safety/metadata auditing, and user-approved opt-in lifecycle hooks) and live dogfooding on its own 44,000-character research encyclopedia (`Slop Score 56 -> 0`, `change_rate 0.8%`, `length_ratio 99.8%`).
 
 ---
 
@@ -47,13 +47,18 @@ anti-slop-editor/
 │       ├── SKILL.md
 │       ├── references/
 │       │   ├── architecture-and-genres.md         # 3-pass structural repair, 6 venue rules + spoken-script handoff, Identity-First
+│       │   ├── hooks-and-consent.md               # Opt-in lifecycle hook architecture & cross-environment user-approval protocol
 │       │   ├── lang-ko.md                         # Korean tells + context-checked P1/P2 lexical traps
 │       │   ├── lang-en.md                         # English Tier A-D tells + 50-point quality rubric
 │       │   ├── lang-ja-zh.md                      # Japanese meiseki/textlint + ZH-CN 5.2M-char & ZH-TW rules
 │       │   └── voice-persona-template.md          # User writing-sample DNA distillation template
+│       ├── hooks/
+│       │   ├── hook_runner.py                     # Optional PostToolUse/PreToolUse/Stop hard-defect & leak guard (stdlib only)
+│       │   └── hooks.template.json                # Disabled-by-default portable Antigravity hooks template
 │       └── scripts/
 │           ├── slop_engine.py                     # Zero-dep Python stdlib CLI (scan/clean-unicode/verify/diff-report/guard)
-│           └── test_slop_engine.py                # 23 unit, false-positive, Unicode I/O, 8-gate verify, guard & CLI tests
+│           ├── install_hooks.py                   # User-approved opt-in hooks.json merger/uninstaller (--dry-run / --approve)
+│           └── test_slop_engine.py                # 26 unit, false-positive, Unicode I/O, 8-gate verify, guard, hooks & CLI tests
 └── docs/
     ├── ai_slop_removal_encyclopedia.md            # 4-language research encyclopedia (7-layer stack, 31 papers, 31+ repos)
     └── dogfood_diff_report.md                     # Live dogfooding metrics & numbered revision report (56 -> 0)
@@ -70,12 +75,29 @@ Copy `skill/anti-slop-editor/` into your Antigravity skills discovery path:
 
 Once installed, natural requests such as `"이 글에서 AI투랑 번역투 빼줘"`, `"AI 티 검사만 해줘"`, `"humanize this README under STE80"`, or `"去AI味并给出修订稿"` trigger the skill automatically.
 
+### Optional Lifecycle Hooks (Explicit User Approval Required)
+
+Lifecycle hooks are **strictly opt-in** and never auto-installed when copying `skill/anti-slop-editor/`. Only hard safety/hygiene checks belong in hooks (`PostToolUse` dirty prose tracker, `PreToolUse` `git commit`/`git push` PII & leak blocker, and `Stop` invisible-Unicode/tool-syntax safety net); prose style editing always remains on-demand.
+
+```bash
+# 1. Preview exact hook configuration without modifying any files
+python -B skill/anti-slop-editor/scripts/install_hooks.py --target .agents/hooks.json --dry-run
+
+# 2. Install interactively (prompts [y/N]) or pass --approve only after user consent
+python -B skill/anti-slop-editor/scripts/install_hooks.py --target .agents/hooks.json
+
+# 3. Cleanly remove only `anti-slop-guard` without touching other hooks
+python -B skill/anti-slop-editor/scripts/install_hooks.py --target .agents/hooks.json --uninstall
+```
+
+See [`skill/anti-slop-editor/references/hooks-and-consent.md`](./skill/anti-slop-editor/references/hooks-and-consent.md) for `.antislopignore` exclusions and non-Antigravity runtime setup.
+
 ---
 
 ## CLI & Verification Tests
 
 ```bash
-# 1. Run all 23 automated unit & CLI tests (Python 3 stdlib only)
+# 1. Run all 26 automated unit & CLI tests (Python 3 stdlib only)
 python -B skill/anti-slop-editor/scripts/test_slop_engine.py -v
 
 # 2. Pre-scan a draft
@@ -100,7 +122,7 @@ python -B skill/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ -
 
 | Check | Result |
 | :--- | :--- |
-| Automated Test Suite (`test_slop_engine.py`) | **23 / 23 OK** (`covering 4-language detection, Korean literal-context false-positive immunity, single-metric comma-rate immunity, Chinese X-tier immunity, protected zones, Unicode Tag/BiDi scrubbing with emoji ZWJ preservation, universal UTF-8/UTF-16/UTF-32 stdin & file decoding under CP949 locales, all 8 verify gates including delivery_hygiene, guard PII/script-mix/OOXML metadata checks, and 5 CLI subcommands`) |
+| Automated Test Suite (`test_slop_engine.py`) | **26 / 26 OK** (`covering 4-language detection, Korean literal-context false-positive immunity, single-metric comma-rate immunity, Chinese X-tier immunity, protected zones, Unicode Tag/BiDi scrubbing with emoji ZWJ preservation, universal UTF-8/UTF-16/UTF-32 stdin & file decoding under CP949 locales, all 8 verify gates including delivery_hygiene, guard PII/script-mix/OOXML metadata checks, opt-in PostToolUse/PreToolUse/Stop hooks, consent installer, and 5 CLI subcommands`) |
 | Live Dogfooding on [`docs/ai_slop_removal_encyclopedia.md`](./docs/ai_slop_removal_encyclopedia.md) | **Slop Score `56 -> 0`**, active families **`3 -> 0`**, change rate **`0.8%`**, length ratio **`99.8%`**, **`protected_spans` / `lexical_regression` / `epistemic_hedges` / `academic_register` all `PASS`** (see [`docs/dogfood_diff_report.md`](./docs/dogfood_diff_report.md)) |
 
 ---

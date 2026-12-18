@@ -466,5 +466,158 @@ class TestTagBlockBiDiAndDeliveryGuard(unittest.TestCase):
             self.assertEqual(c_data["text_issues"], [])
 
 
+class TestLifecycleHooksAndConsentInstaller(unittest.TestCase):
+    def _run_hook(self, event: str, payload: dict, env: dict | None = None) -> dict:
+        runner = str(SCRIPT_DIR.parent / "hooks" / "hook_runner.py")
+        proc = subprocess.run(
+            [sys.executable, runner, event],
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+    def test_post_tool_use_and_stop_hook_hard_defects_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            art = p / "artifacts"
+            doc = p / "draft.md"
+            # Contains hard defects (Tag block + leaked tool syntax)
+            doc.write_text("Clean prose\U000E0020 with <invoke name='sh'></invoke>\n", encoding="utf-8")
+
+            base = {
+                "conversationId": "conv-hook-test-1",
+                "workspacePaths": [str(p)],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(p),
+            }
+            # 1. PostToolUse records dirty file and returns {}
+            out_post = self._run_hook(
+                "PostToolUse",
+                {**base, "toolCall": {"id": "1", "name": "write_file", "args": {"Path": str(doc)}}},
+            )
+            self.assertEqual(out_post, {})
+
+            # 2. Stop blocks with continue on NO_TOOL_CALL
+            out_stop = self._run_hook(
+                "Stop",
+                {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0},
+            )
+            self.assertEqual(out_stop["decision"], "continue")
+            self.assertIn("draft.md", out_stop["reason"])
+
+            # 3. Stop respects continuationActive=True and USER_CANCELED (no infinite loop)
+            out_cont = self._run_hook(
+                "Stop",
+                {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": True, "executionNum": 1},
+            )
+            self.assertEqual(out_cont["decision"], "allow")
+            out_cancel = self._run_hook(
+                "Stop",
+                {**base, "terminationReason": "USER_CANCELED", "continuationActive": False, "executionNum": 0},
+            )
+            self.assertEqual(out_cancel["decision"], "allow")
+
+            # 4. Once hard defects are cleaned (even with em-dashes/style tells), Stop allows
+            doc.write_text("Clean prose — with an em-dash — and normal TODO note.\n", encoding="utf-8")
+            out_clean = self._run_hook(
+                "Stop",
+                {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False, "executionNum": 0},
+            )
+            self.assertEqual(out_clean["decision"], "allow")
+
+    def test_pre_tool_use_blocks_git_commit_with_pii_and_respects_ignore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            art = p / "artifacts"
+            doc = p / "notes.md"
+            doc.write_text("Contact alice@example.org at C:\\Users\\alice\\notes.txt\n", encoding="utf-8")
+            base = {
+                "conversationId": "conv-hook-test-2",
+                "workspacePaths": [str(p)],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(p),
+            }
+            # Mark doc dirty via PostToolUse
+            self._run_hook(
+                "PostToolUse",
+                {**base, "toolCall": {"id": "1", "name": "write_file", "args": {"Path": str(doc)}}},
+            )
+            # Non-git command is immediately allowed
+            out_ls = self._run_hook(
+                "PreToolUse",
+                {**base, "toolCall": {"id": "2", "name": "run_command", "args": {"CommandLine": "python -V"}}},
+            )
+            self.assertEqual(out_ls["decision"], "allow")
+
+            # git commit is denied due to PII in dirty doc
+            out_deny = self._run_hook(
+                "PreToolUse",
+                {**base, "toolCall": {"id": "3", "name": "run_command", "args": {"CommandLine": "git commit -m 'wip'"}}},
+            )
+            self.assertEqual(out_deny["decision"], "deny")
+            self.assertIn("notes.md", out_deny["reason"])
+
+            # Adding notes.md to .antislopignore allows git commit
+            (p / ".antislopignore").write_text("# intentional fixture\nnotes.md\n", encoding="utf-8")
+            out_ok = self._run_hook(
+                "PreToolUse",
+                {**base, "toolCall": {"id": "4", "name": "run_command", "args": {"CommandLine": "git commit -m 'wip'"}}},
+            )
+            self.assertEqual(out_ok["decision"], "allow")
+
+    def test_consent_installer_requires_approval_merges_and_uninstalls(self) -> None:
+        installer = str(SCRIPT_DIR / "install_hooks.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            target = p / ".agents" / "hooks.json"
+
+            # 1. Dry-run previews without creating file
+            r_dry = subprocess.run(
+                [sys.executable, installer, "--target", str(target), "--dry-run", "--json"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            dry_data = json.loads(r_dry.stdout)
+            self.assertEqual(dry_data["status"], "dry_run")
+            self.assertFalse(target.exists())
+
+            # 2. Non-interactive install without --approve MUST abort (exit 2)
+            r_no = subprocess.run(
+                [sys.executable, installer, "--target", str(target), "--json"],
+                input="",
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(r_no.returncode, 2)
+            self.assertFalse(target.exists())
+
+            # 3. Merging into existing hooks.json preserves sibling hook + creates .bak
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"other-hook": {"enabled": True}}, indent=2), encoding="utf-8")
+            r_yes = subprocess.run(
+                [sys.executable, installer, "--target", str(target), "--approve", "--json"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            yes_data = json.loads(r_yes.stdout)
+            self.assertEqual(yes_data["status"], "ok")
+            self.assertTrue((p / ".agents" / "hooks.json.bak").is_file())
+            merged = json.loads(target.read_text(encoding="utf-8"))
+            self.assertIn("other-hook", merged)
+            self.assertIn("anti-slop-guard", merged)
+            self.assertTrue(merged["anti-slop-guard"]["enabled"])
+
+            # 4. Uninstall removes ONLY anti-slop-guard
+            r_un = subprocess.run(
+                [sys.executable, installer, "--target", str(target), "--uninstall", "--approve", "--json"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            self.assertEqual(json.loads(r_un.stdout)["status"], "ok")
+            after_un = json.loads(target.read_text(encoding="utf-8"))
+            self.assertIn("other-hook", after_un)
+            self.assertNotIn("anti-slop-guard", after_un)
+
+
 if __name__ == "__main__":
     unittest.main()

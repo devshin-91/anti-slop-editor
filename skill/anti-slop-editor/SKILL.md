@@ -97,6 +97,8 @@ Identify the requested operation before reading references:
 
 5. **Spoken scripts, narration, & voiceover handoff (optional):** When editing dialogue, narration, podcast, or TTS scripts, follow Section `3.7` of [references/architecture-and-genres.md](./references/architecture-and-genres.md) (scrub written-prose AI slop and pass `verify` first; if companion skill `voice-directing-mastery` (`~/.gemini/config/skills/voice-directing-mastery/SKILL.md`) is installed, optionally hand off to it in **`production` mode** for vocal casting and engine tags, otherwise finalize the clean spoken script directly).
 
+6. **Optional lifecycle hooks (strict user-consent install):** When setting up or installing `anti-slop-editor` in a new workspace or environment, read [references/hooks-and-consent.md](./references/hooks-and-consent.md). **Never install, merge, or activate `hooks.json` silently.** Always run `scripts/install_hooks.py --dry-run` first, present the exact hook triggers (`PostToolUse` dirty tracker, `PreToolUse` `git commit`/`git push` leak gate, `Stop` hard-defect safety net) and target path to the user, and run with `--approve` only after explicit user consent.
+
 ---
 
 ## Execution Workflow (Step-by-Step)
@@ -144,6 +146,10 @@ python ~/.gemini/config/skills/anti-slop-editor/scripts/slop_engine.py diff-repo
 # 5. Pre-delivery safety & metadata guard (PII, leaked tool syntax, script mix, OOXML/PDF metadata)
 python ~/.gemini/config/skills/anti-slop-editor/scripts/slop_engine.py guard deliverable_dir/ --script-mix
 
-# 6. Run self-test suite
+# 6. Optional lifecycle hooks (preview first; install only after explicit user approval)
+python ~/.gemini/config/skills/anti-slop-editor/scripts/install_hooks.py --target .agents/hooks.json --dry-run
+python ~/.gemini/config/skills/anti-slop-editor/scripts/install_hooks.py --target .agents/hooks.json --approve
+
+# 7. Run self-test suite
 python ~/.gemini/config/skills/anti-slop-editor/scripts/test_slop_engine.py -v
 ```
